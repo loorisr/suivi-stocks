@@ -1,6 +1,6 @@
 // Écran Statistiques. Les quantités arrivent cumulées par unité de base
 // ('' pour des unités, 'kg', 'L', 'kcal') : on n'additionne jamais des kilos et des litres.
-import { $, el, number, plural, withUnit } from './format.js';
+import { $, el, grade, number, plural, withUnit } from './format.js';
 
 const UNITS = { '': 'Unités', kg: 'Kilos', L: 'Litres', kcal: 'Calories' };
 const short = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
@@ -11,16 +11,23 @@ const formats = {
   '12m': { every: 3, title: 'mois', tick: { month: 'short' }, full: { month: 'long', year: 'numeric' } },
 };
 
+const NUTRI = ['a', 'b', 'c', 'd', 'e'];
+const GREEN = ['a-plus', ...NUTRI, 'f'];
+
 let unit = ''; // mesure choisie
 let last; // derniers paramètres reçus, pour redessiner au changement de mesure
 
 const amount = (n, u) => (u ? withUnit(n, u) : plural(n, 'unité'));
 const amounts = (q) => Object.keys(UNITS).filter((u) => q[u]).map((u) => amount(q[u], u)).join(', ');
+const percent = (n) => `${n > 0 && n < 1 ? 'moins de 1' : whole.format(n)}\u00a0%`;
 const sum = (items, get) => Math.round(items.reduce((total, x) => total + (get(x) ?? 0), 0) * 1000) / 1000;
 
 export function renderStats(stats, period, actions) {
   last = [stats, period, actions];
   renderStock(stats.stock, actions);
+  const products = (n) => plural(n, 'produit');
+  grades($('s-stock-nutri'), NUTRI, stats.nutriScore.stock, number.format, products, 'Aucun produit en stock.');
+  grades($('s-stock-green'), GREEN, stats.greenScore.stock, number.format, products, 'Aucun produit en stock.');
   renderUnits(stats);
   renderOut(stats, period, actions);
 }
@@ -72,7 +79,7 @@ function renderUnits({ buckets }) {
   }));
 }
 
-function renderOut({ buckets, categories, products, wasted, days }, period, actions) {
+function renderOut({ buckets, categories, products, wasted, nutriScore, greenScore, days }, period, actions) {
   const out = sum(buckets, (b) => b.out[unit]);
   const inn = sum(buckets, (b) => b.in[unit]);
   const thrown = sum(buckets, (b) => b.wasted[unit]);
@@ -83,7 +90,7 @@ function renderOut({ buckets, categories, products, wasted, days }, period, acti
   if (thrown) {
     const share = (thrown / (thrown + out)) * 100;
     $('s-out-tiles').append(el('div', 'tile wide', el('span', '', 'Jeté'), el('b', '', amount(thrown, unit)),
-      el('span', '', `${share < 1 ? 'moins de 1' : whole.format(share)}\u00a0% des sorties`)));
+      el('span', '', `${percent(share)} des sorties`)));
   }
 
   $('s-chart-title').textContent = `Consommé par ${formats[period].title}`;
@@ -91,6 +98,10 @@ function renderOut({ buckets, categories, products, wasted, days }, period, acti
   bars($('s-out-categories'), categories.filter((c) => c.out[unit]).sort((a, b) => b.out[unit] - a.out[unit]).map((c) => ({
     name: categoryName(c), value: c.out[unit], label: withUnit(c.out[unit], unit),
   })), 'Rien de consommé sur cette période.');
+  for (const [id, order, { out: byScore }] of [['s-out-nutri', NUTRI, nutriScore], ['s-out-green', GREEN, greenScore]]) {
+    const values = Object.fromEntries(Object.entries(byScore).map(([score, q]) => [score, q[unit] ?? 0]));
+    grades($(id), order, values, (n) => withUnit(n, unit), (n) => amount(n, unit), 'Rien de consommé sur cette période.');
+  }
   bars($('s-out-products'), products.filter((p) => p.unit === unit).map((p) => ({
     name: p.name,
     value: p.out,
@@ -132,6 +143,24 @@ function bars(list, items, none) {
     return el('li', '', btn);
   }));
   if (items.length === 0) list.append(el('li', 'note', none));
+}
+
+// Répartition par note, de la meilleure à la moins bonne. Les parts ne portent
+// que sur ce qui est noté ; le reste (clé '') est indiqué dessous.
+function grades(list, order, values, label, long, none) {
+  const max = Math.max(...order.map((g) => values[g] ?? 0));
+  const total = order.reduce((n, g) => n + (values[g] ?? 0), 0);
+  const unrated = values[''] ?? 0;
+  list.replaceChildren(...(total ? order : []).map((g) => {
+    const value = values[g] ?? 0;
+    const badge = el('span', 'badge', grade(g));
+    badge.dataset.score = g;
+    const bar = el('span', 'bar');
+    bar.style.width = `${(value / max) * 100}%`;
+    return el('li', value ? '' : 'zero', badge, el('span', 'track', bar), el('b', '', label(value)), el('small', '', percent((value / total) * 100)));
+  }));
+  if (unrated) list.append(el('li', 'note', total ? `${long(unrated)} sans note, hors pourcentages` : `Aucune note connue (${long(unrated)})`));
+  else if (!total) list.append(el('li', 'note', none));
 }
 
 // Pas « rond » (1, 2 ou 5 × 10ⁿ) donnant au plus quatre graduations.

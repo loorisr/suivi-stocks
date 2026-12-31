@@ -232,7 +232,12 @@ func (a *API) barcode(r *http.Request) (any, error) {
 		return nil, err
 	case a.lookup != nil:
 		// Une panne d'Open Food Facts ne doit pas empêcher la saisie à la main.
-		if out.Suggestion, err = a.lookup.Find(r.Context(), code); err != nil {
+		p, err := a.lookup.Fetch(r.Context(), code)
+		if err == nil && p != nil {
+			out.Suggestion = a.lookup.Suggest(r.Context(), p)
+			err = a.store.SaveOff(r.Context(), code, p.details())
+		}
+		if err != nil {
 			log.Printf("open food facts : %v", err)
 		}
 	}

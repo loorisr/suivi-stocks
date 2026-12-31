@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log"
 	"math"
 	"strconv"
@@ -88,7 +90,6 @@ func (a amounts) addProduct(quantity float64, unit string, n Nutrition) {
 // une valeur absente ou absurde est ignorée. Les nombres y sont parfois du texte.
 func (p *offProduct) nutrition() Nutrition {
 	var n Nutrition
-	nutriments, _ := p.Nutriments.(map[string]any)
 	unit := p.QuantityUnit
 	if q, ok := toFloat(p.NetQuantity); ok && round3(q/1000) > 0 && q <= 100_000 {
 		switch large := q >= 1000; {
@@ -102,13 +103,7 @@ func (p *offProduct) nutrition() Nutrition {
 			n.Net, n.NetUnit = round3(q/10), "cl"
 		}
 	}
-	kcal, ok := toFloat(nutriments["energy-kcal_100g"])
-	if !ok {
-		if kcal, ok = toFloat(nutriments["energy_100g"]); ok { // en kJ
-			kcal = math.Round(kcal / 4.184)
-		}
-	}
-	if ok && kcal >= 0 && kcal <= maxKcal {
+	if kcal, ok := p.kcal(); ok && kcal >= 0 && kcal <= maxKcal {
 		kcal = round3(kcal)
 		n.Kcal = &kcal
 	}
@@ -124,6 +119,73 @@ func (p *offProduct) nutrition() Nutrition {
 	return n
 }
 
+// kcal donne l'énergie pour 100 g ou 100 ml.
+func (p *offProduct) kcal() (float64, bool) {
+	values := p.nutrients()
+	if kcal, ok := values["energy-kcal"]; ok {
+		return kcal, true
+	}
+	kj, ok := values["energy"]
+	return math.Round(kj / 4.184), ok
+}
+
+// nutrients donne les valeurs pour 100 g ou 100 ml. Sont écartées celles du
+// produit préparé, car le poids est celui du produit vendu, et celles
+// qu'Open Food Facts estime d'après les ingrédients.
+func (p *offProduct) nutrients() map[string]float64 {
+	var facts struct {
+		Set struct {
+			Per         string `json:"per"`
+			Preparation string `json:"preparation"`
+			Nutrients   map[string]struct {
+				Value  any    `json:"value"`
+				Source string `json:"source"`
+			} `json:"nutrients"`
+		} `json:"aggregated_set"`
+	}
+	values := map[string]float64{}
+	if json.Unmarshal(p.Nutrition, &facts) != nil { // absent ou d'une autre forme
+		return values
+	}
+	set := facts.Set
+	if set.Preparation == "prepared" || (set.Per != "100g" && set.Per != "100ml") {
+		return values
+	}
+	for name, n := range set.Nutrients {
+		if v, ok := toFloat(n.Value); ok && n.Source != "estimate" {
+			values[name] = v
+		}
+	}
+	return values
+}
+
+// details réunit en JSON les champs de offDetails qui sont remplis, sous leur
+// nom d'origine, et les principaux nutriments pour 100 g sous « nutrients ».
+func (p *offProduct) details() string {
+	kept := map[string]any{}
+	for _, name := range offDetails {
+		switch v := string(p.fields[name]); v {
+		case "", "null", `""`, "[]", "{}":
+		default:
+			kept[name] = p.fields[name]
+		}
+	}
+	if kept["ingredients_text_fr"] != nil { // une seule langue suffit
+		delete(kept, "ingredients_text")
+	}
+	values, main := p.nutrients(), map[string]float64{}
+	for _, name := range []string{"fat", "saturated-fat", "carbohydrates", "sugars", "fiber", "proteins", "salt"} {
+		if v, ok := values[name]; ok {
+			main[name] = round3(v)
+		}
+	}
+	if len(main) > 0 {
+		kept["nutrients"] = main
+	}
+	data, _ := json.Marshal(kept) // rien ici ne peut échouer
+	return string(data)
+}
+
 func toFloat(v any) (float64, bool) {
 	switch v := v.(type) {
 	case float64:
@@ -136,8 +198,8 @@ func toFloat(v any) (float64, bool) {
 }
 
 // watchNutrition complète en arrière-plan les articles qui ont un code-barres
-// mais n'ont pas encore été cherchés : ceux créés avant l'ajout de ces valeurs,
-// ou dont le code-barres vient d'être saisi à la main.
+// mais n'ont pas encore été cherchés : ceux créés avant l'ajout de ces valeurs
+// ou de off_products, ou dont le code-barres vient d'être saisi à la main.
 func (a *API) watchNutrition(ctx context.Context) {
 	for {
 		a.fillNutrition(ctx, nutritionPause)
@@ -151,6 +213,9 @@ func (a *API) watchNutrition(ctx context.Context) {
 }
 
 func (a *API) fillNutrition(ctx context.Context, pause time.Duration) {
+	if err := a.store.PruneOff(ctx, time.Now().AddDate(0, 0, -1)); err != nil && ctx.Err() == nil {
+		log.Printf("ménage des données d'Open Food Facts : %v", err)
+	}
 	todo, err := a.store.Unchecked(ctx)
 	if err != nil && ctx.Err() == nil {
 		log.Printf("valeurs nutritionnelles : %v", err)
@@ -163,9 +228,14 @@ func (a *API) fillNutrition(ctx context.Context, pause time.Duration) {
 			case <-time.After(pause):
 			}
 		}
-		n, err := a.lookup.Nutrition(ctx, p.Barcode)
+		found, err := a.lookup.Fetch(ctx, p.Barcode)
 		if err == nil {
-			err = a.store.FillNutrition(ctx, p.ID, p.Barcode, n)
+			var n Nutrition
+			details := "" // code inconnu : noté aussi, pour ne pas le redemander
+			if found != nil {
+				n, details = found.nutrition(), found.details()
+			}
+			err = errors.Join(a.store.FillNutrition(ctx, p.ID, p.Barcode, n), a.store.SaveOff(ctx, p.Barcode, details))
 		}
 		if ctx.Err() != nil {
 			return
@@ -187,10 +257,14 @@ func (a *API) wakeNutrition() {
 	}
 }
 
-// Unchecked liste les articles à chercher (seuls ID et Barcode sont remplis).
+// Unchecked liste les articles à chercher (seuls ID et Barcode sont remplis) :
+// ceux dont il manque les valeurs, ou les détails gardés dans off_products.
 func (s *Store) Unchecked(ctx context.Context) ([]Product, error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, barcode FROM products WHERE nutrition_checked < ? AND NOT deleted AND barcode IS NOT NULL ORDER BY id", nutritionLevel)
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, barcode FROM products
+WHERE NOT deleted AND barcode IS NOT NULL
+	AND (nutrition_checked < ? OR barcode NOT IN (SELECT barcode FROM off_products))
+ORDER BY id`, nutritionLevel)
 	if err != nil {
 		return nil, err
 	}
@@ -212,13 +286,28 @@ func (s *Store) Unchecked(ctx context.Context) ([]Product, error) {
 func (s *Store) FillNutrition(ctx context.Context, id int64, barcode string, n Nutrition) error {
 	_, err := s.db.ExecContext(ctx, `
 UPDATE products SET
-	net        = CASE WHEN nutrition_checked = 0 AND net = 0 THEN ? ELSE net END,
-	net_unit   = CASE WHEN nutrition_checked = 0 AND net = 0 THEN ? ELSE net_unit END,
-	kcal       = CASE WHEN nutrition_checked = 0 AND kcal IS NULL THEN ? ELSE kcal END,
-	nutriscore = CASE WHEN nutrition_checked = 0 AND nutriscore = '' THEN ? ELSE nutriscore END,
-	nova       = CASE WHEN nova = 0 THEN ? ELSE nova END,
-	greenscore = CASE WHEN greenscore = '' THEN ? ELSE greenscore END,
-	nutrition_checked = ?
-WHERE id = ? AND barcode = ?`, n.Net, n.NetUnit, n.Kcal, n.Score, n.Nova, n.Green, nutritionLevel, id, barcode)
+	net        = CASE WHEN nutrition_checked = 0 AND net = 0 THEN ?1 ELSE net END,
+	net_unit   = CASE WHEN nutrition_checked = 0 AND net = 0 THEN ?2 ELSE net_unit END,
+	kcal       = CASE WHEN nutrition_checked = 0 AND kcal IS NULL THEN ?3 ELSE kcal END,
+	nutriscore = CASE WHEN nutrition_checked = 0 AND nutriscore = '' THEN ?4 ELSE nutriscore END,
+	nova       = CASE WHEN nutrition_checked < ?7 AND nova = 0 THEN ?5 ELSE nova END,
+	greenscore = CASE WHEN nutrition_checked < ?7 AND greenscore = '' THEN ?6 ELSE greenscore END,
+	nutrition_checked = ?7
+WHERE id = ?8 AND barcode = ?9`, n.Net, n.NetUnit, n.Kcal, n.Score, n.Nova, n.Green, nutritionLevel, id, barcode)
+	return err
+}
+
+// SaveOff garde ce que details a retenu ; details est vide si Open Food Facts
+// ne connaît pas ce code.
+func (s *Store) SaveOff(ctx context.Context, barcode, details string) error {
+	_, err := s.db.ExecContext(ctx, "INSERT OR REPLACE INTO off_products (barcode, fetched_at, details) VALUES (?, ?, ?)",
+		barcode, time.Now().Unix(), details)
+	return err
+}
+
+// PruneOff oublie les articles supprimés, ou scannés sans avoir été ajoutés.
+func (s *Store) PruneOff(ctx context.Context, before time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM off_products WHERE fetched_at < ?
+		AND barcode NOT IN (SELECT barcode FROM products WHERE barcode IS NOT NULL)`, before.Unix())
 	return err
 }

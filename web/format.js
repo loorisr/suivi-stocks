@@ -3,6 +3,7 @@ export const number = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 3 
 // Des calories au gramme près n'auraient pas de sens : pas de décimales.
 export const withUnit = (n, unit) => number.format(unit === 'kcal' ? Math.round(n) : n) + (unit ? `\u00a0${unit}` : '');
 export const plural = (n, word) => `${number.format(n)}\u00a0${word}${Math.abs(n) >= 2 ? 's' : ''}`;
+export const grade = (score) => score.toUpperCase().replace('-PLUS', '+'); // « a-plus » : A+
 export const round3 = (n) => Math.round(n * 1000) / 1000;
 export const byName = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
 

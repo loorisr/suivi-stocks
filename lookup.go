@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,11 +23,18 @@ type Suggestion struct {
 	Nutrition Nutrition `json:"nutrition"`
 }
 
-// Lookup interroge la base publique Open Food Facts.
-type Lookup struct{ client *http.Client }
+// repository sert de contact si OPENFOODFACTS_CONTACT n'est pas réglé.
+const repository = "https://github.com/loorisr/suivi-stocks"
 
-func newLookup() *Lookup {
-	return &Lookup{&http.Client{
+// Lookup interroge la base publique Open Food Facts.
+type Lookup struct {
+	client    *http.Client
+	userAgent string
+}
+
+// Open Food Facts demande à chaque application de s'identifier, avec un contact.
+func newLookup(contact string) *Lookup {
+	return &Lookup{userAgent: "suivi-stocks/1.0 (" + contact + ")", client: &http.Client{
 		Timeout: 5 * time.Second,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) > 3 || !isOpenFoodFacts(r.URL) {
@@ -38,28 +46,46 @@ func newLookup() *Lookup {
 }
 
 type offProduct struct {
-	Name         string   `json:"product_name"`
-	NameFr       string   `json:"product_name_fr"`
-	Brands       string   `json:"brands"`
-	Quantity     string   `json:"quantity"`
-	Categories   []string `json:"categories_tags"`
-	Image        string   `json:"image_front_url"`
-	NetQuantity  any      `json:"product_quantity"`
-	QuantityUnit string   `json:"product_quantity_unit"`
-	Score        string   `json:"nutriscore_grade"`
-	Nova         any      `json:"nova_group"`
-	Green        string   `json:"ecoscore_grade"` // ancien nom du Green-Score
-	Nutriments   any      `json:"nutriments"`
+	Name         string          `json:"product_name"`
+	NameFr       string          `json:"product_name_fr"`
+	Brands       string          `json:"brands"`
+	Quantity     string          `json:"quantity"`
+	Categories   []string        `json:"categories_tags"`
+	Image        string          `json:"image_front_url"`
+	NetQuantity  any             `json:"product_quantity"`
+	QuantityUnit string          `json:"product_quantity_unit"`
+	Score        string          `json:"nutriscore_grade"`
+	Nova         any             `json:"nova_group"`
+	Green        string          `json:"environmental_score_grade"` // Green-Score
+	Nutrition    json.RawMessage `json:"nutrition"`                 // voir offProduct.nutrients
+
+	fields map[string]json.RawMessage // tous les champs demandés, voir details
 }
 
-// fetch renvoie nil, nil si le code est inconnu.
-func (l *Lookup) fetch(ctx context.Context, code, fields string) (*offProduct, error) {
+// La marque est dans offDetails.
+const offFields = "product_name,product_name_fr,quantity,categories_tags,image_front_url," +
+	"product_quantity,product_quantity_unit,nutriscore_grade,nova_group,environmental_score_grade,nutrition"
+
+// offDetails liste ce qui est gardé en plus pour de futures fonctions (voir
+// SaveOff). Après un ajout ici, vider off_products pour tout redemander.
+var offDetails = []string{
+	"brands", "ingredients_text_fr", "ingredients_text", "allergens_tags", "traces_tags", "additives_tags",
+	"ingredients_analysis_tags", // végétarien, végétalien, huile de palme
+	"labels_tags", "origins_tags", "conservation_conditions_fr", "preparation_fr",
+}
+
+// La version est fixée en entier : la structure des réponses change d'une
+// version mineure à l'autre.
+const offAPI = "https://world.openfoodfacts.org/api/v3.6/product/"
+
+// Fetch renvoie nil, nil si le code est inconnu.
+func (l *Lookup) Fetch(ctx context.Context, code string) (*offProduct, error) {
 	// Les codes commençant par 2 sont internes aux magasins (poids variable) :
 	// ils ne désignent pas le même article d'une enseigne à l'autre.
 	if !isDigits(code) || len(code) < 8 || len(code) > 14 || (len(code) == 13 && code[0] == '2') {
 		return nil, nil
 	}
-	body, status, err := l.get(ctx, "https://world.openfoodfacts.org/api/v2/product/"+code+".json?fields="+fields, 1<<20)
+	body, status, err := l.get(ctx, offAPI+code+".json?fields="+offFields+","+strings.Join(offDetails, ","), 1<<20)
 	if err != nil || status == http.StatusNotFound {
 		return nil, err
 	}
@@ -67,39 +93,23 @@ func (l *Lookup) fetch(ctx context.Context, code, fields string) (*offProduct, e
 		return nil, fmt.Errorf("réponse HTTP %d", status)
 	}
 	var res struct {
-		Status  int        `json:"status"`
-		Product offProduct `json:"product"`
+		Product json.RawMessage `json:"product"` // absent si le code est inconnu
 	}
-	if err := json.Unmarshal(body, &res); err != nil {
+	if err := json.Unmarshal(body, &res); err != nil || res.Product == nil {
 		return nil, err
 	}
-	if res.Status != 1 {
-		return nil, nil
-	}
-	return &res.Product, nil
-}
-
-// Sans quantity, Open Food Facts omet product_quantity dès que nutriments est demandé.
-const nutritionFields = "quantity,product_quantity,product_quantity_unit,nutriscore_grade,nova_group,ecoscore_grade,nutriments"
-
-// Nutrition renvoie des valeurs vides si le code est inconnu.
-func (l *Lookup) Nutrition(ctx context.Context, code string) (Nutrition, error) {
-	p, err := l.fetch(ctx, code, nutritionFields)
-	if p == nil {
-		return Nutrition{}, err
-	}
-	return p.nutrition(), nil
-}
-
-// Find renvoie nil, nil si le code est inconnu.
-func (l *Lookup) Find(ctx context.Context, code string) (*Suggestion, error) {
-	p, err := l.fetch(ctx, code, "product_name,product_name_fr,brands,categories_tags,image_front_url,"+nutritionFields)
-	if p == nil {
+	var p offProduct
+	if err := errors.Join(json.Unmarshal(res.Product, &p), json.Unmarshal(res.Product, &p.fields)); err != nil {
 		return nil, err
 	}
+	return &p, nil
+}
+
+// Suggest renvoie nil si le produit n'a pas de nom.
+func (l *Lookup) Suggest(ctx context.Context, p *offProduct) *Suggestion {
 	name := productName(p.NameFr, p.Name, p.Brands, p.Quantity)
 	if name == "" {
-		return nil, nil
+		return nil
 	}
 	s := &Suggestion{Name: name, Nutrition: p.nutrition()}
 	s.Kind, s.Category = classify(p.Categories)
@@ -110,7 +120,7 @@ func (l *Lookup) Find(ctx context.Context, code string) (*Suggestion, error) {
 			s.Photo = img
 		}
 	}
-	return s, nil
+	return s
 }
 
 // Correspondance entre les catégories d'Open Food Facts et celles proposées par
@@ -153,7 +163,7 @@ func (l *Lookup) get(ctx context.Context, url string, limit int64) ([]byte, int,
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("User-Agent", "food-stock-tracker/1.0")
+	req.Header.Set("User-Agent", l.userAgent)
 	resp, err := l.client.Do(req)
 	if err != nil {
 		return nil, 0, err

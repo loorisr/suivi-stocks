@@ -43,7 +43,7 @@ func run(addr string) error {
 
 	api := &API{store: store}
 	if env("OPENFOODFACTS", "on") != "off" {
-		api.lookup = newLookup()
+		api.lookup = newLookup(env("OPENFOODFACTS_CONTACT", repository))
 	}
 	srv := &http.Server{
 		Addr:              addr,

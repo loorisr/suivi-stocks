@@ -1,7 +1,7 @@
 import { Scanner, decodePhoto, loadDecoder } from './scanner.js';
 import { renderStats } from './stats.js';
 import { renderShopping, shareList } from './shopping.js';
-import { $, SOON, byName, daysUntil, el, formatDay, number, plural, relativeDay, round3, saved, withUnit } from './format.js';
+import { $, SOON, byName, daysUntil, el, formatDay, grade, number, plural, relativeDay, round3, saved, withUnit } from './format.js';
 
 // Catégories proposées ; on peut en écrire d'autres. Celles-ci sont aussi
 // attribuées automatiquement après un scan (voir categoryTags dans lookup.go).
@@ -384,14 +384,22 @@ function fillProduct() {
   ].filter(Boolean).join(' · ');
 
   $('p-scores').replaceChildren(...[
-    ['Nutri-Score', score, score.toUpperCase()],
-    ['Green-Score', green, green.toUpperCase().replace('-PLUS', '+')],
+    ['Nutri-Score', score, grade(score)],
+    ['Green-Score', green, grade(green)],
     ['NOVA', nova && `nova-${nova}`, String(nova), NOVA[nova]],
   ].filter(([, value]) => value).map(([name, value, text, note = '']) => {
     const badge = el('b', 'badge', text);
     badge.dataset.score = value;
     return el('span', '', `${name} `, badge, note && ` ${note}`);
   }));
+  // Mêmes codes que ceux cherchés par le serveur (voir Fetch dans lookup.go).
+  if (/^\d{8,14}$/.test(p.barcode) && !/^2\d{12}$/.test(p.barcode)) {
+    const link = el('a', '', 'Fiche Open Food Facts');
+    link.href = `https://fr.openfoodfacts.org/produit/${p.barcode}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    $('p-scores').append(link);
+  }
 
   const lots = lotsOf(p);
   const undated = round3(p.quantity - lots.reduce((sum, lot) => sum + lot.quantity, 0));

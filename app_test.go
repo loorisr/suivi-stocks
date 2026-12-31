@@ -379,24 +379,27 @@ func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { retur
 
 func TestLookup(t *testing.T) {
 	a := newApp(t)
-	a.api.lookup = newLookup()
+	a.api.lookup = newLookup("moi@example.org")
 	var requests []string
 	a.api.lookup.client.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
 		requests = append(requests, r.URL.Host+r.URL.Path)
+		if ua := r.UserAgent(); ua != "suivi-stocks/1.0 (moi@example.org)" {
+			t.Errorf("User-Agent %q", ua)
+		}
 		status, body := 200, ""
 		switch {
 		case r.URL.Host == "images.openfoodfacts.org":
 			body = string(jpeg)
 		case strings.Contains(r.URL.Path, "3017620422003"):
-			body = `{"status":1,"product":{"product_name":"Nutella","brands":"Ferrero, Nutella","quantity":"400 g e",
+			body = `{"status":"success","product":{"product_name":"Nutella","brands":"Ferrero, Nutella","quantity":"400 g e",
 				"categories_tags":["en:breakfasts"],"image_front_url":"https://images.openfoodfacts.org/n.jpg"}}`
 		case strings.Contains(r.URL.Path, "3000000000007"):
-			body = `{"status":1,"product":{"product_name":"X","product_name_fr":"Limonade","brands":"Bulle","quantity":"1 L",
+			body = `{"status":"success","product":{"product_name":"X","product_name_fr":"Limonade","brands":"Bulle","quantity":"1 L",
 				"categories_tags":["en:beverages","en:sodas"],"image_front_url":"http://169.254.169.254/secret"}}`
 		case strings.Contains(r.URL.Path, "3000000000014"):
 			return nil, fmt.Errorf("panne")
 		default:
-			status, body = 404, `{"status":0}`
+			status, body = 404, `{"status":"failure","result":{"id":"product_not_found"}}`
 		}
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})

@@ -68,6 +68,16 @@
       <figcaption>Produits en stock par catégorie</figcaption>
       <ul class="bars stock-bars" id="s-stock-bars"></ul>
     </figure>
+    <div class="duo">
+      <figure class="card">
+        <figcaption>Produits en stock par Nutri-Score</figcaption>
+        <ul class="bars grades stock-bars" id="s-stock-nutri"></ul>
+      </figure>
+      <figure class="card">
+        <figcaption>Produits en stock par Green-Score</figcaption>
+        <ul class="bars grades stock-bars" id="s-stock-green"></ul>
+      </figure>
+    </div>
   </section>
   <section aria-labelledby="s-out-title">
     <h2 id="s-out-title">Consommation</h2>
@@ -90,6 +100,16 @@
         <figcaption>Consommé par catégorie</figcaption>
         <ul class="bars out-bars" id="s-out-categories"></ul>
       </figure>
+      <div class="duo">
+        <figure class="card">
+          <figcaption>Consommé par Nutri-Score</figcaption>
+          <ul class="bars grades out-bars" id="s-out-nutri"></ul>
+        </figure>
+        <figure class="card">
+          <figcaption>Consommé par Green-Score</figcaption>
+          <ul class="bars grades out-bars" id="s-out-green"></ul>
+        </figure>
+      </div>
       <figure class="card">
         <figcaption>Produits les plus consommés</figcaption>
         <ul class="bars out-bars" id="s-out-products"></ul>
@@ -108,6 +128,10 @@
       <a class="btn quiet" href="/api/export.csv" download>Liste en CSV</a>
     </div>
     <p class="note">La base complète contient tout, photos et historique compris, et permet de tout restaurer. Le CSV s’ouvre dans un tableur.</p>
+  </section>
+  <section aria-labelledby="s-source-title">
+    <h2 id="s-source-title">Source des données</h2>
+    <p class="note">Le nom, la photo, la catégorie, les valeurs nutritionnelles, le Nutri-Score, le groupe NOVA et le Green-Score proposés après un scan viennent d’<a href="https://fr.openfoodfacts.org" target="_blank" rel="noopener noreferrer">Open Food Facts</a>, une base ouverte remplie par ses contributeurs. La base est sous licence <a href="https://opendatacommons.org/licenses/odbl/1.0/" target="_blank" rel="noopener noreferrer">ODbL</a>, son contenu sous <a href="https://opendatacommons.org/licenses/dbcl/1.0/" target="_blank" rel="noopener noreferrer">DbCL</a> et les photos sous <a href="https://creativecommons.org/licenses/by-sa/3.0/deed.fr" target="_blank" rel="noopener noreferrer">CC BY-SA 3.0</a>.</p>
   </section>
 </main>
 

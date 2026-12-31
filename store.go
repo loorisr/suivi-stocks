@@ -76,6 +76,12 @@ CREATE TABLE lots (
 	quantity   REAL NOT NULL CHECK (quantity > 0),
 	PRIMARY KEY (product_id, expires_on)
 ) WITHOUT ROWID;
+`, `
+CREATE TABLE off_products ( -- voir SaveOff
+	barcode    TEXT PRIMARY KEY,
+	fetched_at INTEGER NOT NULL,
+	details    TEXT NOT NULL -- objet JSON ; vide si Open Food Facts ne connaît pas ce code
+);
 `}
 
 type Product struct {

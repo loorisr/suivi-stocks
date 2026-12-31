@@ -37,7 +37,9 @@ type Stats struct {
 	Categories []CategoryOut `json:"categories"`
 	Products   []ProductOut  `json:"products"` // les plus consommés
 	Wasted     []ProductOut  `json:"wasted"`   // les plus jetés
-	Days       float64       `json:"days"`     // durée réellement observée, pour les moyennes
+	NutriScore ScoreStat     `json:"nutriScore"`
+	GreenScore ScoreStat     `json:"greenScore"`
+	Days       float64       `json:"days"` // durée réellement observée, pour les moyennes
 }
 
 // StockStat décrit le contenu actuel d'une catégorie.
@@ -65,6 +67,19 @@ type CategoryOut struct {
 	Kind     string  `json:"kind"`
 	Category string  `json:"category"`
 	Out      amounts `json:"out"`
+}
+
+// ScoreStat répartit les articles selon leur note ; "" regroupe ceux sans note.
+type ScoreStat struct {
+	Stock map[string]int     `json:"stock"` // produits en stock
+	Out   map[string]amounts `json:"out"`   // consommé sur la période
+}
+
+func (s ScoreStat) addOut(score string, quantity float64, unit string, n Nutrition) {
+	if s.Out[score] == nil {
+		s.Out[score] = amounts{}
+	}
+	s.Out[score].addProduct(quantity, unit, n)
 }
 
 type ProductOut struct {
@@ -130,9 +145,11 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 	}
 	products := map[int64]product{}
 	stock := map[category]*StockStat{}
+	nutri := ScoreStat{map[string]int{}, map[string]amounts{}}
+	green := ScoreStat{map[string]int{}, map[string]amounts{}}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, category, unit, quantity, created_at, deleted,
-		net, net_unit, kcal, nutriscore FROM products`)
+		net, net_unit, kcal, nutriscore, greenscore FROM products`)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +158,7 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 		var id, created int64
 		var p product
 		if err := rows.Scan(&id, &p.name, &p.category.kind, &p.category.name, &p.unit, &p.quantity, &created, &p.deleted,
-			&p.nutrition.Net, &p.nutrition.NetUnit, &p.nutrition.Kcal, &p.nutrition.Score); err != nil {
+			&p.nutrition.Net, &p.nutrition.NetUnit, &p.nutrition.Kcal, &p.nutrition.Score, &p.nutrition.Green); err != nil {
 			return nil, err
 		}
 		p.created = time.Unix(created, 0)
@@ -159,6 +176,8 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 			continue
 		}
 		st.Products++
+		nutri.Stock[p.nutrition.Score]++
+		green.Stock[p.nutrition.Green]++
 		st.Quantities.add(p.quantity, p.unit)
 		st.Totals.addProduct(p.quantity, p.unit, p.nutrition)
 		noWeight := p.unit == "" && p.nutrition.Net == 0
@@ -173,7 +192,7 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 		return nil, err
 	}
 
-	res := &Stats{Stock: []StockStat{}, Categories: []CategoryOut{}}
+	res := &Stats{Stock: []StockStat{}, Categories: []CategoryOut{}, NutriScore: nutri, GreenScore: green}
 	for _, t := range starts {
 		res.Buckets = append(res.Buckets, Bucket{Start: t.Format(time.DateOnly), In: amounts{}, Out: amounts{}, Wasted: amounts{}})
 	}
@@ -220,6 +239,8 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 			continue
 		}
 		res.Buckets[i].Out.addProduct(-delta, unit, p.nutrition)
+		nutri.addOut(p.nutrition.Score, -delta, unit, p.nutrition)
+		green.addOut(p.nutrition.Green, -delta, unit, p.nutrition)
 		c := p.category
 		if byCategory[c] == nil {
 			byCategory[c] = amounts{}

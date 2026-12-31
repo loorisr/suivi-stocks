@@ -12,6 +12,8 @@ services:
     environment:
       # "off" pour ne jamais interroger Open Food Facts après un scan
       OPENFOODFACTS: ${OPENFOODFACTS:-on}
+      # E-mail joint aux requêtes, comme le demande Open Food Facts (à mettre dans .env)
+      OPENFOODFACTS_CONTACT: ${OPENFOODFACTS_CONTACT:-}
 
   # HTTPS, nécessaire à la caméra et à l'installation sur téléphone.
   # Inutile si vous avez déjà un reverse proxy.
