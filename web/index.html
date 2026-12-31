@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mes stocks</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Suivi des stocks de nourriture et de boissons">
+<meta name="theme-color" content="#eef2ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1512" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<svg hidden>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a1 1 0 0 1 1-1h3M17 4h3a1 1 0 0 1 1 1v3M21 16v3a1 1 0 0 1-1 1h-3M7 20H4a1 1 0 0 1-1-1v-3M7 8v8M10.5 8v8M13.5 8v8M17 8v8"/></symbol>
+  <symbol id="i-torch" viewBox="0 0 24 24"><path d="M13 3L6 13h5l-1 8 7-10h-5z"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3.5L9 5.5h6L16.5 8H20a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-nourriture" viewBox="0 0 24 24"><path d="M6 7h12M7 4h10v3H7zM6 7c-1 1-1.5 2-1.5 3.5V18a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7.5C19.5 9 19 8 18 7M4.5 12h15M4.5 16h15"/></symbol>
+  <symbol id="i-boisson" viewBox="0 0 24 24"><path d="M10 3h4v4c0 2 2.5 2.5 2.5 6v6a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2v-6c0-3.5 2.5-4 2.5-6zM10 6h4M7.5 13h9M7.5 17h9"/></symbol>
+</svg>
+
+<header class="top">
+  <nav class="tabs" aria-label="Vues">
+    <a href="#stocks">Stocks</a>
+    <a href="#stats">Statistiques</a>
+  </nav>
+  <button type="button" class="btn quiet" id="new"><svg><use href="#i-plus"/></svg>Nouveau</button>
+</header>
+
+<p id="offline" class="banner" hidden>Hors ligne : dernières quantités connues, sans modification possible.</p>
+
+<main id="view-stocks">
+  <h1 class="sr">Mes stocks</h1>
+  <input type="search" id="search" placeholder="Rechercher un produit" aria-label="Rechercher un produit" autocomplete="off" enterkeyhint="search">
+  <div class="chips" id="filters" role="group" aria-label="Filtrer les produits">
+    <button type="button" data-filter="all" aria-pressed="true">Tout</button>
+    <button type="button" data-filter="nourriture" aria-pressed="false">Nourriture</button>
+    <button type="button" data-filter="boisson" aria-pressed="false">Boissons</button>
+    <button type="button" data-filter="empty" aria-pressed="false">Épuisés</button>
+  </div>
+  <ul id="list"></ul>
+  <div id="empty" class="empty" hidden><strong></strong><span></span></div>
+</main>
+
+<main id="view-stats" hidden>
+  <h1 class="sr">Statistiques</h1>
+  <section aria-labelledby="s-stock-title">
+    <h2 id="s-stock-title">Contenu des stocks</h2>
+    <div class="tiles" id="s-stock-tiles"></div>
+    <figure class="card">
+      <figcaption>Produits en stock par catégorie</figcaption>
+      <ul class="bars stock-bars" id="s-stock-bars"></ul>
+    </figure>
+  </section>
+  <section aria-labelledby="s-out-title">
+    <h2 id="s-out-title">Consommation</h2>
+    <div class="scope">
+      <div class="chips" id="s-period" role="group" aria-label="Période">
+        <button type="button" data-value="30d" aria-pressed="true">30 jours</button>
+        <button type="button" data-value="13w" aria-pressed="false">3 mois</button>
+        <button type="button" data-value="12m" aria-pressed="false">12 mois</button>
+      </div>
+      <div class="chips" id="s-unit" role="group" aria-label="Mesure"></div>
+    </div>
+    <div id="s-out">
+      <div class="tiles" id="s-out-tiles"></div>
+      <figure class="card">
+        <figcaption id="s-chart-title"></figcaption>
+        <div class="columns" id="s-chart"></div>
+        <details><summary>Voir les chiffres</summary><table id="s-table"></table></details>
+      </figure>
+      <figure class="card">
+        <figcaption>Sorties par catégorie</figcaption>
+        <ul class="bars out-bars" id="s-out-categories"></ul>
+      </figure>
+      <figure class="card">
+        <figcaption>Produits les plus consommés</figcaption>
+        <ul class="bars out-bars" id="s-out-products"></ul>
+      </figure>
+      <p class="note">Une quantité corrigée dans la fiche d’un produit n’est comptée ni en entrée, ni en sortie.</p>
+    </div>
+  </section>
+</main>
+
+<nav class="dock" aria-label="Scanner un article">
+  <button type="button" class="btn out" id="scan-out"><svg><use href="#i-scan"/></svg>Sortie</button>
+  <button type="button" class="btn in" id="scan-in"><svg><use href="#i-scan"/></svg>Entrée</button>
+</nav>
+
+<template id="row">
+  <li class="row">
+    <button type="button" class="open">
+      <span class="thumb"><svg><use/></svg><img alt="" loading="lazy" hidden></span>
+      <span class="label"><span class="name"></span><span class="category"></span></span>
+    </button>
+    <button type="button" class="step minus"><svg><use href="#i-minus"/></svg></button>
+    <span class="qty"><b></b><small></small></span>
+    <button type="button" class="step plus"><svg><use href="#i-plus"/></svg></button>
+  </li>
+</template>
+
+<!-- Scanner -->
+<dialog id="scanner" aria-label="Scanner un code-barres">
+  <video id="video" playsinline muted></video>
+  <div class="aim" aria-hidden="true"></div>
+  <div class="scan-top">
+    <button type="button" class="round" id="scan-close" aria-label="Fermer le scanner"><svg><use href="#i-close"/></svg></button>
+    <div class="switch" id="scan-mode" role="group" aria-label="Sens du mouvement">
+      <button type="button" data-mode="out">Sortie</button>
+      <button type="button" data-mode="in">Entrée</button>
+    </div>
+    <button type="button" class="round" id="torch" aria-label="Lampe" aria-pressed="false" hidden><svg><use href="#i-torch"/></svg></button>
+  </div>
+  <div class="scan-bottom">
+    <p id="scan-status" role="status"></p>
+    <button type="button" class="btn light" id="scan-add" hidden>Ajouter ce produit</button>
+    <label class="btn light" id="scan-photo" hidden><svg><use href="#i-camera"/></svg>Photographier le code<input type="file" accept="image/*" capture="environment"></label>
+    <form id="scan-manual">
+      <input name="code" inputmode="numeric" autocomplete="off" placeholder="Saisir le code à la main" aria-label="Code-barres" required>
+      <button class="btn light">Valider</button>
+    </form>
+  </div>
+</dialog>
+
+<!-- Fiche produit : entrée / sortie -->
+<dialog id="product" class="sheet" aria-labelledby="p-name">
+  <div class="sheet-head">
+    <span class="thumb big"><svg><use id="p-icon"/></svg><img id="p-photo" alt="" hidden></span>
+    <div>
+      <h2 id="p-name"></h2>
+      <p class="stock"><b id="p-qty"></b> en stock</p>
+    </div>
+    <button type="button" class="round" data-close aria-label="Fermer"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <div class="amount">
+    <button type="button" class="step" id="p-less" aria-label="Diminuer"><svg><use href="#i-minus"/></svg></button>
+    <input id="p-amount" inputmode="decimal" autocomplete="off" aria-label="Quantité à entrer ou sortir">
+    <button type="button" class="step" id="p-more" aria-label="Augmenter"><svg><use href="#i-plus"/></svg></button>
+  </div>
+  <p class="error" id="p-error" role="alert"></p>
+  <div class="actions">
+    <button type="button" class="btn out" id="p-out"></button>
+    <button type="button" class="btn in" id="p-in"></button>
+  </div>
+  <section>
+    <h3>Derniers mouvements</h3>
+    <ol id="p-history"></ol>
+  </section>
+  <button type="button" class="btn quiet wide" id="p-edit">Modifier la fiche</button>
+</dialog>
+
+<!-- Création / modification -->
+<dialog id="editor" class="sheet" aria-labelledby="e-title">
+  <form id="e-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="e-title"></h2>
+      <button type="button" class="round" data-close aria-label="Fermer"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="photo-field">
+      <label class="thumb huge">
+        <svg><use href="#i-camera"/></svg><img id="e-preview" alt="" hidden>
+        <input type="file" id="e-photo" accept="image/*" aria-label="Photo du produit">
+      </label>
+      <div>
+        <p>Photo</p>
+        <p class="hint">Touchez pour prendre ou choisir une photo.</p>
+        <button type="button" class="link" id="e-photo-remove" hidden>Retirer la photo</button>
+      </div>
+    </div>
+    <label class="field">Nom<input id="e-name" maxlength="200" autocomplete="off" required></label>
+    <div class="switch" role="radiogroup" aria-label="Type">
+      <label><input type="radio" name="kind" value="nourriture">Nourriture</label>
+      <label><input type="radio" name="kind" value="boisson">Boisson</label>
+    </div>
+    <label class="field">Catégorie (facultatif)<input id="e-category" list="e-categories" maxlength="60" autocomplete="off" placeholder="Choisir ou écrire"></label>
+    <datalist id="e-categories"></datalist>
+    <div class="pair">
+      <label class="field">Quantité en stock<input id="e-quantity" inputmode="decimal" autocomplete="off" required></label>
+      <label class="field">Unité
+        <select id="e-unit">
+          <option value="">unités</option>
+          <option value="kg">kg</option>
+          <option value="g">g</option>
+          <option value="L">L</option>
+          <option value="cl">cl</option>
+        </select>
+      </label>
+    </div>
+    <label class="field">Code-barres (facultatif)
+      <span class="with-button">
+        <input id="e-barcode" inputmode="numeric" autocomplete="off">
+        <button type="button" class="step" id="e-scan" aria-label="Scanner le code-barres"><svg><use href="#i-scan"/></svg></button>
+      </span>
+    </label>
+    <p class="error" id="e-error" role="alert"></p>
+    <button class="btn in wide" id="e-save">Enregistrer</button>
+    <button type="button" class="btn quiet danger wide" id="e-delete">Supprimer le produit</button>
+  </form>
+</dialog>
+
+<div id="toast" role="status"></div>
+</body>
+</html>

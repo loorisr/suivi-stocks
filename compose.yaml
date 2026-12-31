@@ -1,0 +1,48 @@
+services:
+  app:
+    image: ghcr.io/loorisr/suivi-stocks:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - data:/data
+    environment:
+      # "off" pour ne jamais interroger Open Food Facts après un scan
+      OPENFOODFACTS: ${OPENFOODFACTS:-on}
+
+  # HTTPS, nécessaire à la caméra et à l'installation sur téléphone.
+  # Inutile si vous avez déjà un reverse proxy.
+  # SITE=stocks.example.com docker compose --profile https up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE: ${SITE:-localhost}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy:/data
+
+configs:
+  caddyfile:
+    content: |
+      {
+        # une adresse IP n'est pas annoncée par le navigateur (SNI)
+        default_sni {$$SITE}
+      }
+      {$$SITE} {
+        encode
+        reverse_proxy app:8080
+      }
+
+volumes:
+  data:
+  caddy:

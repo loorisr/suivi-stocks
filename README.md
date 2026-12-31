@@ -1,1 +1,84 @@
-# suivi-stocks
+# Suivi des stocks
+
+Application pour suivre la nourriture et les boissons que l'on a chez soi, depuis un téléphone.
+
+- **Entrées et sorties** en scannant le code-barres, ou à la main avec les boutons − et + de la liste.
+- **Fiche produit** : nom, photo, quantité (unités, kg, g, L, cl), type, catégorie, code-barres.
+- **Préremplissage** du nom, de la catégorie et de la photo d'un article inconnu grâce à [Open Food Facts](https://fr.openfoodfacts.org).
+- **Statistiques** : contenu par catégorie, produits épuisés, consommation par jour, semaine ou mois, produits les plus consommés et durée de stock restante.
+- **PWA** installable sur Android et iPhone. Hors ligne, les dernières quantités restent consultables.
+
+Un seul binaire en pur Go (sans CGO, SQLite compris) dans une image `scratch` d'environ 6 Mo, pour amd64, arm64 et arm/v7.
+
+## Déployer
+
+```sh
+# seulement si le paquet est privé : jeton GitHub avec le droit read:packages
+docker login ghcr.io -u loorisr
+
+docker compose up -d
+```
+
+L'application répond sur <http://localhost:8080>. Mettre à jour : `docker compose pull && docker compose up -d`.
+
+### HTTPS
+
+Les navigateurs n'autorisent **la caméra et l'installation de la PWA qu'en HTTPS**. Sans HTTPS, l'application reste utilisable : on photographie le code-barres ou on le saisit.
+
+- **Vous avez déjà un reverse proxy** (Traefik, Caddy, Nginx…) : faites-le pointer vers le port 8080.
+- **Vous avez un nom de domaine** qui pointe vers le serveur, ports 80 et 443 ouverts. Caddy obtient le certificat tout seul :
+
+  ```sh
+  SITE=stocks.example.com docker compose --profile https up -d
+  ```
+
+- **Réseau local seulement** : même commande avec l'adresse IP du serveur (`SITE=192.168.1.10`). Le certificat est alors signé par Caddy, et il faut installer son certificat racine sur chaque téléphone :
+
+  ```sh
+  docker compose --profile https cp caddy:/data/caddy/pki/authorities/local/root.crt .
+  ```
+
+### Accès
+
+L'application **n'a pas de mot de passe** : toute personne qui peut l'ouvrir peut modifier les stocks. Gardez-la sur le réseau local ou derrière un VPN, ou ajoutez une authentification dans le reverse proxy.
+
+### Réglages
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `PORT` | `8080` | Port publié par `compose.yaml` |
+| `SITE` | `localhost` | Adresse servie par Caddy (profil `https`) |
+| `OPENFOODFACTS` | `on` | `off` pour n'envoyer aucun code-barres à Open Food Facts |
+| `ADDR` | `:8080` | Adresse d'écoute du binaire |
+| `DATA_DIR` | `/data` | Dossier de la base (`data` hors Docker) |
+
+### Sauvegarder
+
+Tout, photos comprises, est dans un seul fichier :
+
+```sh
+docker compose stop app
+docker compose cp app:/data/stocks.db .
+docker compose start app
+```
+
+Le conteneur tourne avec l'utilisateur 65532. Si vous remplacez le volume par un dossier, donnez-lui les droits : `chown 65532:65532 dossier`.
+
+## Ce que comptent les statistiques
+
+- Une sortie est une consommation. Kilos et grammes s'additionnent, litres et centilitres aussi, mais jamais des kilos avec des litres ou des unités.
+- Une quantité corrigée dans la fiche est un ajustement d'inventaire : ni entrée, ni sortie.
+- Pour rattraper une erreur, utilisez « Annuler » dans les derniers mouvements du produit : l'erreur disparaît aussi des statistiques.
+- La consommation d'un produit supprimé reste comptée.
+
+## Développer
+
+```sh
+go run .        # http://localhost:8080, données dans ./data
+go test ./...
+docker build -t ghcr.io/loorisr/suivi-stocks .
+```
+
+L'interface est dans `web/`, sans étape de build. Le décodeur de codes-barres `web/vendor/zxing` est [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) 3.1.9 (licence MIT) : `reader.js` vient de `dist/iife/reader/index.js` et `zxing_reader.wasm` de `dist/reader/`. Les deux fichiers doivent être de la même version.
+
+Chaque push lance les tests et compile l'image. Un push sur `main` publie `ghcr.io/loorisr/suivi-stocks:latest`, un tag `v1.2.3` publie `:1.2.3` et `:1.2`.
