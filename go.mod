@@ -1,6 +1,6 @@
 module github.com/loorisr/suivi-stocks
 
-go 1.27.0
+go 1.27
 
 require modernc.org/sqlite v1.64.0
 
