@@ -54,6 +54,10 @@ func run(addr string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if api.lookup != nil {
+		api.wake = make(chan struct{}, 1)
+		go api.watchNutrition(ctx)
+	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	log.Printf("à l'écoute sur %s, données dans %s", addr, dir)

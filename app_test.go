@@ -149,6 +149,10 @@ func TestValidation(t *testing.T) {
 		{"name": "x", "unit": "livre"},
 		{"name": "x", "barcode": "é"},
 		{"name": "x", "inconnu": 1},
+		{"name": "x", "nutrition": obj{"net": -1, "netUnit": "g"}},
+		{"name": "x", "nutrition": obj{"net": 400}},
+		{"name": "x", "nutrition": obj{"kcal": 901}},
+		{"name": "x", "nutrition": obj{"score": "f"}},
 	} {
 		a.call("POST", "/api/products", body, 400, nil)
 	}
@@ -302,8 +306,8 @@ func TestStats(t *testing.T) {
 
 	// Contenu : le riz supprimé n'est plus en stock, l'eau et « Vide » sont dans la même catégorie.
 	want := []StockStat{
-		{"boisson", "", 1, 1, amounts{"": 6}},
-		{"nourriture", "Épicerie", 1, 0, amounts{"kg": 1}},
+		{"boisson", "", 1, 1, amounts{"": 6}, amounts{"": 6}, 1, 1},
+		{"nourriture", "Épicerie", 1, 0, amounts{"kg": 1}, amounts{"kg": 1}, 0, 1},
 	}
 	if fmt.Sprint(s.Stock) != fmt.Sprint(want) {
 		t.Errorf("stock %v, attendu %v", s.Stock, want)

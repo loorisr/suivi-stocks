@@ -57,6 +57,17 @@ function setImage(img, src) {
   else img.removeAttribute('src');
 }
 
+// Une réponse mise en cache par une ancienne version n'a pas de nutrition.
+const nutrition = (p) => p.nutrition ?? { net: 0, netUnit: '', kcal: null, score: '' };
+
+function setScore(badge, score) {
+  badge.hidden = !score;
+  badge.dataset.score = score;
+  badge.textContent = score.toUpperCase();
+  badge.role = 'img';
+  badge.ariaLabel = `Nutri-Score ${score.toUpperCase()}`;
+}
+
 let toastTimer;
 function toast(message, bad = false) {
   const el = $('toast');
@@ -116,6 +127,7 @@ function fillRow(row, p) {
   row.classList.toggle('none', p.quantity === 0);
   row.querySelector('.name').textContent = p.name;
   row.querySelector('.category').textContent = p.category;
+  setScore(row.querySelector('.nutri'), nutrition(p).score);
   row.querySelector('use').setAttribute('href', `#i-${p.kind}`);
   setImage(row.querySelector('img'), p.photo);
   row.querySelector('.qty b').textContent = number.format(p.quantity);
@@ -275,6 +287,13 @@ function fillProduct() {
   $('p-qty').textContent = withUnit(p.quantity, p.unit);
   $('p-icon').setAttribute('href', `#i-${p.kind}`);
   setImage($('p-photo'), p.photo);
+  const { net, netUnit, kcal, score } = nutrition(p);
+  setScore($('p-score'), score);
+  const perUnit = !p.unit && net > 0;
+  $('p-facts').textContent = [
+    perUnit && `${withUnit(net, netUnit)} l’unité`,
+    kcal !== null && `${withUnit(kcal, 'kcal')} pour 100\u00a0${/^(L|cl)$/.test(p.unit || netUnit) ? 'ml' : 'g'}`,
+  ].filter(Boolean).join(' · ');
   fillAmount();
 }
 
@@ -404,11 +423,21 @@ function openEditor(p) {
   $('e-form').elements.kind.value = p.kind || 'nourriture';
   $('e-category').value = p.category ?? '';
   fillCategories();
+  const { net, netUnit, kcal, score } = nutrition(p);
+  $('e-net').value = net ? String(net).replace('.', ',') : '';
+  $('e-net-unit').value = netUnit || (p.kind === 'boisson' ? 'cl' : 'g');
+  $('e-kcal').value = kcal === null ? '' : String(kcal).replace('.', ',');
+  $('e-score').value = score;
+  showNet();
   $('e-error').textContent = '';
   $('e-delete').hidden = !editing;
   setPhoto(p.photoBlob, p.photo);
   return show($('editor'));
 }
+
+// Le contenu d'une unité n'a de sens que pour un article compté à l'unité.
+function showNet() { $('e-net-pair').hidden = $('e-unit').value !== ''; }
+$('e-unit').onchange = showNet;
 
 function knownCategories(kind) {
   const names = new Set(CATEGORIES[kind]);
@@ -467,6 +496,11 @@ $('e-form').onsubmit = async (e) => {
   const quantity = parseNumber($('e-quantity').value);
   if (!$('e-name').value.trim()) return fail('e-name', 'Donnez un nom au produit.');
   if (Number.isNaN(quantity)) return fail('e-quantity', 'Indiquez une quantité, par exemple 2 ou 1,5.');
+  let net = $('e-net').value.trim() ? parseNumber($('e-net').value) : 0;
+  if ($('e-net-pair').hidden) net ||= 0; // champ masqué : ne pas bloquer dessus
+  const kcal = $('e-kcal').value.trim() ? parseNumber($('e-kcal').value) : null;
+  if (Number.isNaN(net)) return fail('e-net', 'Indiquez le contenu d’une unité, par exemple 400.');
+  if (Number.isNaN(kcal)) return fail('e-kcal', 'Indiquez les calories, par exemple 250.');
 
   const body = {
     name: $('e-name').value,
@@ -478,6 +512,10 @@ $('e-form').onsubmit = async (e) => {
   // Quantité envoyée seulement si elle a été corrigée, pour ne pas écraser un
   // mouvement fait entre-temps depuis un autre téléphone.
   if (!editing || quantity !== editing.quantity) body.quantity = quantity;
+  // De même pour la nutrition, que le serveur complète en arrière-plan.
+  const facts = { net, netUnit: net ? $('e-net-unit').value : '', kcal, score: $('e-score').value };
+  const before = nutrition(editing ?? {});
+  if (Object.keys(facts).some((key) => facts[key] !== before[key])) body.nutrition = facts;
 
   $('e-save').disabled = true;
   $('e-error').textContent = '';
@@ -603,8 +641,8 @@ function addUnknown({ barcode, suggestion }) {
   if (suggestion?.photo) {
     photoBlob = new Blob([Uint8Array.from(atob(suggestion.photo), (c) => c.charCodeAt(0))]);
   }
-  const { name, kind, category } = suggestion ?? {};
-  return openEditor({ barcode, name, kind, category, quantity: 1, photoBlob });
+  const { name, kind, category, nutrition } = suggestion ?? {};
+  return openEditor({ barcode, name, kind, category, nutrition, quantity: 1, photoBlob });
 }
 
 $('scan-close').onclick = () => $('scanner').close();

@@ -4,8 +4,9 @@ Application pour suivre la nourriture et les boissons que l'on a chez soi, depui
 
 - **Entrées et sorties** en scannant le code-barres, ou à la main avec les boutons − et + de la liste.
 - **Fiche produit** : nom, photo, quantité (unités, kg, g, L, cl), type, catégorie, code-barres.
-- **Préremplissage** du nom, de la catégorie et de la photo d'un article inconnu grâce à [Open Food Facts](https://fr.openfoodfacts.org).
-- **Statistiques** : contenu par catégorie, produits épuisés, consommation par jour, semaine ou mois, produits les plus consommés et durée de stock restante.
+- **Préremplissage** du nom, de la catégorie, de la photo et de la nutrition d'un article inconnu grâce à [Open Food Facts](https://fr.openfoodfacts.org).
+- **Nutrition** : contenu d'une unité, kcal et Nutri-Score de chaque article, repris d'Open Food Facts ou saisis à la main.
+- **Statistiques** : contenu par catégorie, poids total et calories, produits épuisés, consommation par jour, semaine ou mois, produits les plus consommés et durée de stock restante.
 - **PWA** installable sur Android et iPhone. Hors ligne, les dernières quantités restent consultables.
 
 Un seul binaire en pur Go (sans CGO, SQLite compris) dans une image `scratch` d'environ 6 Mo, pour amd64, arm64 et arm/v7.
@@ -67,9 +68,17 @@ Le conteneur tourne avec l'utilisateur 65532. Si vous remplacez le volume par un
 ## Ce que comptent les statistiques
 
 - Une sortie est une consommation. Kilos et grammes s'additionnent, litres et centilitres aussi, mais jamais des kilos avec des litres ou des unités.
+- Un article compté à l'unité figure aussi dans les kilos ou les litres si sa fiche indique son contenu, et dans les calories si elle indique aussi ses kcal. Les articles à qui il manque ces valeurs sont signalés à côté des totaux.
+- Une sortie passée est convertie avec les valeurs actuelles de la fiche.
 - Une quantité corrigée dans la fiche est un ajustement d'inventaire : ni entrée, ni sortie.
 - Pour rattraper une erreur, utilisez « Annuler » dans les derniers mouvements du produit : l'erreur disparaît aussi des statistiques.
 - La consommation d'un produit supprimé reste comptée.
+
+## Nutri-Score
+
+La lettre vient d'Open Food Facts ou de l'emballage : l'application ne la calcule pas, car il faudrait connaître les sucres, le sel, les graisses saturées, les fibres, les protéines et la part de fruits et légumes de chaque article.
+
+Les articles enregistrés avec un code-barres mais jamais cherchés sont complétés en arrière-plan, un toutes les dix secondes, sans toucher aux valeurs saisies à la main. Rien n'est envoyé avec `OPENFOODFACTS=off`.
 
 ## Développer
 

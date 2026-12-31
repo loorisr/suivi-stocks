@@ -18,6 +18,8 @@ type Suggestion struct {
 	Kind     string `json:"kind"`
 	Category string `json:"category"`
 	Photo    []byte `json:"photo"` // encodée en base64 dans le JSON
+
+	Nutrition Nutrition `json:"nutrition"`
 }
 
 // Lookup interroge la base publique Open Food Facts.
@@ -35,15 +37,32 @@ func newLookup() *Lookup {
 	}}
 }
 
-// Find renvoie nil, nil si le code est inconnu.
-func (l *Lookup) Find(ctx context.Context, code string) (*Suggestion, error) {
+type offProduct struct {
+	Name         string   `json:"product_name"`
+	NameFr       string   `json:"product_name_fr"`
+	Brands       string   `json:"brands"`
+	Quantity     string   `json:"quantity"`
+	Categories   []string `json:"categories_tags"`
+	Image        string   `json:"image_front_url"`
+	NetQuantity  any      `json:"product_quantity"`
+	QuantityUnit string   `json:"product_quantity_unit"`
+	Score        string   `json:"nutriscore_grade"`
+	Nutriments   any      `json:"nutriments"`
+}
+
+func (p *offProduct) nutrition() Nutrition {
+	nutriments, _ := p.Nutriments.(map[string]any)
+	return offNutrition(p.NetQuantity, p.QuantityUnit, p.Score, nutriments)
+}
+
+// fetch renvoie nil, nil si le code est inconnu.
+func (l *Lookup) fetch(ctx context.Context, code, fields string) (*offProduct, error) {
 	// Les codes commençant par 2 sont internes aux magasins (poids variable) :
 	// ils ne désignent pas le même article d'une enseigne à l'autre.
 	if !isDigits(code) || len(code) < 8 || len(code) > 14 || (len(code) == 13 && code[0] == '2') {
 		return nil, nil
 	}
-	body, status, err := l.get(ctx, "https://world.openfoodfacts.org/api/v2/product/"+code+
-		".json?fields=product_name,product_name_fr,brands,quantity,categories_tags,image_front_url", 1<<20)
+	body, status, err := l.get(ctx, "https://world.openfoodfacts.org/api/v2/product/"+code+".json?fields="+fields, 1<<20)
 	if err != nil || status == http.StatusNotFound {
 		return nil, err
 	}
@@ -51,25 +70,41 @@ func (l *Lookup) Find(ctx context.Context, code string) (*Suggestion, error) {
 		return nil, fmt.Errorf("réponse HTTP %d", status)
 	}
 	var res struct {
-		Status  int `json:"status"`
-		Product struct {
-			Name       string   `json:"product_name"`
-			NameFr     string   `json:"product_name_fr"`
-			Brands     string   `json:"brands"`
-			Quantity   string   `json:"quantity"`
-			Categories []string `json:"categories_tags"`
-			Image      string   `json:"image_front_url"`
-		} `json:"product"`
+		Status  int        `json:"status"`
+		Product offProduct `json:"product"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil {
 		return nil, err
 	}
-	p := res.Product
-	name := productName(p.NameFr, p.Name, p.Brands, p.Quantity)
-	if res.Status != 1 || name == "" {
+	if res.Status != 1 {
 		return nil, nil
 	}
-	s := &Suggestion{Name: name}
+	return &res.Product, nil
+}
+
+// Sans quantity, Open Food Facts omet product_quantity dès que nutriments est demandé.
+const nutritionFields = "quantity,product_quantity,product_quantity_unit,nutriscore_grade,nutriments"
+
+// Nutrition renvoie des valeurs vides si le code est inconnu.
+func (l *Lookup) Nutrition(ctx context.Context, code string) (Nutrition, error) {
+	p, err := l.fetch(ctx, code, nutritionFields)
+	if p == nil {
+		return Nutrition{}, err
+	}
+	return p.nutrition(), nil
+}
+
+// Find renvoie nil, nil si le code est inconnu.
+func (l *Lookup) Find(ctx context.Context, code string) (*Suggestion, error) {
+	p, err := l.fetch(ctx, code, "product_name,product_name_fr,brands,categories_tags,image_front_url,"+nutritionFields)
+	if p == nil {
+		return nil, err
+	}
+	name := productName(p.NameFr, p.Name, p.Brands, p.Quantity)
+	if name == "" {
+		return nil, nil
+	}
+	s := &Suggestion{Name: name, Nutrition: p.nutrition()}
 	s.Kind, s.Category = classify(p.Categories)
 	// La photo est un plus : son absence ne fait pas échouer la recherche.
 	if u, err := url.Parse(p.Image); err == nil && isOpenFoodFacts(u) {

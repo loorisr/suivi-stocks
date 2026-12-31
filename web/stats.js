@@ -1,9 +1,10 @@
 // Écran Statistiques. Les quantités arrivent cumulées par unité de base
-// ('' pour des unités, 'kg', 'L') : on n'additionne jamais des kilos et des litres.
+// ('' pour des unités, 'kg', 'L', 'kcal') : on n'additionne jamais des kilos et des litres.
 import { $, number, plural, withUnit } from './format.js';
 
-const UNITS = { '': 'Unités', kg: 'Kilos', L: 'Litres' };
+const UNITS = { '': 'Unités', kg: 'Kilos', L: 'Litres', kcal: 'Calories' };
 const short = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
+const whole = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
 const formats = {
   '30d': { every: 7, title: 'jour', tick: { day: 'numeric', month: 'short' }, full: { weekday: 'long', day: 'numeric', month: 'long' } },
   '13w': { every: 4, title: 'semaine', tick: { day: 'numeric', month: 'short' }, full: { day: 'numeric', month: 'long' }, prefix: 'Semaine du ' },
@@ -40,16 +41,22 @@ function renderStock(stock, actions) {
     for (const u of Object.keys(UNITS)) total[u] = sum(rows, (s) => s.quantities[u]);
     return el('div', 'tile', el('span', '', label), el('b', '', plural(sum(rows, (s) => s.products), 'produit')), el('span', '', amounts(total)));
   };
+  const total = (u) => sum(stock, (s) => s.totals?.[u]);
+  const missing = (key, text) => { const n = sum(stock, (s) => s[key]); return n ? `${plural(n, 'produit')} ${text}` : ''; };
+  const weight = el('div', 'tile', el('span', '', 'Poids total'), el('b', '', withUnit(total('kg'), 'kg')),
+    el('span', '', total('L') ? `et ${withUnit(total('L'), 'L')} de liquides` : ''), el('span', '', missing('noWeight', 'sans poids')));
+  const energy = el('div', 'tile', el('span', '', 'Calories'), el('b', '', withUnit(total('kcal'), 'kcal')),
+    el('span', '', missing('noKcal', 'sans kcal')));
   const empty = sum(stock, (s) => s.empty);
   const emptyTile = el(empty ? 'button' : 'div', 'tile wide', el('b', '', number.format(empty)), el('span', '', empty >= 2 ? 'produits épuisés' : 'produit épuisé'));
   if (empty) emptyTile.onclick = actions.openEmpty;
-  $('s-stock-tiles').replaceChildren(tile('Nourriture', 'nourriture'), tile('Boissons', 'boisson'), emptyTile);
+  $('s-stock-tiles').replaceChildren(tile('Nourriture', 'nourriture'), tile('Boissons', 'boisson'), weight, energy, emptyTile);
 
   bars($('s-stock-bars'), stock.filter((s) => s.products > 0).map((s) => ({
     name: categoryName(s),
     value: s.products,
     label: number.format(s.products),
-    detail: amounts(s.quantities),
+    detail: [amounts(s.quantities), s.totals?.kcal && withUnit(s.totals.kcal, 'kcal')].filter(Boolean).join(' · '),
     onclick: s.category ? () => actions.openCategory(s.kind, s.category) : null,
   })), 'Aucun produit en stock.');
 }
@@ -77,7 +84,7 @@ function renderOut({ buckets, categories, products, days }, period, actions) {
   const inn = sum(buckets, (b) => b.in[unit]);
   const tile = (label, total) => el('div', 'tile', el('span', '', label), el('b', '', amount(total, unit)),
     // Une moyenne sur moins d'une semaine ne voudrait rien dire.
-    el('span', '', days >= 7 ? `${short.format((total / days) * 7)}${unit && ` ${unit}`} par semaine` : ''));
+    el('span', '', days >= 7 ? `${(unit === 'kcal' ? whole : short).format((total / days) * 7)}${unit && ` ${unit}`} par semaine` : ''));
   $('s-out-tiles').replaceChildren(tile('Sorties', out), tile('Entrées', inn));
 
   $('s-chart-title').textContent = `Sorties par ${formats[period].title}`;

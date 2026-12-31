@@ -85,8 +85,14 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .row { display: flex; align-items: center; gap: 4px; padding: 8px; background: var(--card); border-radius: var(--radius); margin-bottom: 8px; }
 .row .open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; text-align: left; border-radius: 10px; }
 .row .label { min-width: 0; }
-.row .category { display: block; color: var(--muted); font-size: .85rem; }
+.row .meta { margin-top: 2px; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: .85rem; }
 .row .name { font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.nutri { flex: none; min-width: 1.5em; padding: 0 .4em; border-radius: 5px; font-size: .8rem; font-weight: 800; line-height: 1.5; text-align: center; color: #16211a; }
+.nutri[data-score=a] { background: #038141; color: #fff; }
+.nutri[data-score=b] { background: #85bb2f; }
+.nutri[data-score=c] { background: #fecb02; }
+.nutri[data-score=d] { background: #ee8100; }
+.nutri[data-score=e] { background: #d6330b; color: #fff; }
 .row .qty { min-width: 48px; text-align: center; line-height: 1.05; }
 .row .qty b { display: block; font-size: 1.45rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .row .qty small { color: var(--muted); font-size: .75rem; }
@@ -175,6 +181,7 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 h2 { font-size: 1.25rem; line-height: 1.25; overflow-wrap: anywhere; }
 h3 { font-size: .95rem; margin: 24px 0 6px; }
 .stock { color: var(--muted); margin-top: 4px; }
+.facts { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .9rem; margin-top: 4px; }
 .stock b { color: var(--ink); font-size: 1.5rem; font-variant-numeric: tabular-nums; }
 
 .amount { display: flex; gap: 10px; }
@@ -200,7 +207,9 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
 label:has(input[type=file]:focus-visible) { outline: 3px solid var(--in); outline-offset: 2px; }
 .field { display: block; margin-bottom: 14px; font-weight: 600; font-size: .95rem; }
 .field input, .field select { margin-top: 4px; font-weight: 400; font-size: 1rem; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+legend { padding: 0; margin-bottom: 8px; font-weight: 700; }
+.pair { display: grid; align-items: end; grid-template-columns: 1fr 1fr; gap: 12px; }
 .with-button { display: flex; gap: 8px; align-items: flex-end; }
 .with-button input { flex: 1; min-width: 0; }
 .with-button .step { width: 48px; height: 48px; }

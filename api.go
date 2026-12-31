@@ -33,7 +33,8 @@ func (e badRequest) Error() string { return string(e) }
 
 type API struct {
 	store  *Store
-	lookup *Lookup // nil si Open Food Facts est désactivé
+	lookup *Lookup       // nil si Open Food Facts est désactivé
+	wake   chan struct{} // réveille watchNutrition ; nil si elle ne tourne pas
 }
 
 func (a *API) routes(mux *http.ServeMux) {
@@ -83,6 +84,7 @@ func (a *API) create(r *http.Request) (any, error) {
 	}
 	p := Product{Kind: kinds[0]}
 	patch.apply(&p)
+	defer a.wakeNutrition()
 	return a.store.Create(r.Context(), p)
 }
 
@@ -98,6 +100,7 @@ func (a *API) update(r *http.Request) (any, error) {
 	if err := patch.normalize(); err != nil {
 		return nil, err
 	}
+	defer a.wakeNutrition()
 	return a.store.Update(r.Context(), id, patch)
 }
 
@@ -263,6 +266,9 @@ func (patch *ProductPatch) normalize() error {
 			return errBadQuantity
 		}
 		patch.Quantity = &q
+	}
+	if patch.Nutrition != nil {
+		return patch.Nutrition.normalize()
 	}
 	return nil
 }

@@ -84,7 +84,7 @@
         <figcaption>Produits les plus consommés</figcaption>
         <ul class="bars out-bars" id="s-out-products"></ul>
       </figure>
-      <p class="note">Une quantité corrigée dans la fiche d’un produit n’est comptée ni en entrée, ni en sortie.</p>
+      <p class="note">Une quantité corrigée dans la fiche d’un produit n’est comptée ni en entrée, ni en sortie. Un article compté à l’unité figure aussi dans les kilos, les litres et les calories si sa fiche indique son contenu et ses kcal.</p>
     </div>
   </section>
 </main>
@@ -98,7 +98,7 @@
   <li class="row">
     <button type="button" class="open">
       <span class="thumb"><svg><use/></svg><img alt="" loading="lazy" hidden></span>
-      <span class="label"><span class="name"></span><span class="category"></span></span>
+      <span class="label"><span class="name"></span><span class="meta"><span class="nutri" hidden></span><span class="category"></span></span></span>
     </button>
     <button type="button" class="step minus"><svg><use href="#i-minus"/></svg></button>
     <span class="qty"><b></b><small></small></span>
@@ -136,6 +136,7 @@
     <div>
       <h2 id="p-name"></h2>
       <p class="stock"><b id="p-qty"></b> en stock</p>
+      <p class="facts"><span class="nutri" id="p-score" hidden></span><span id="p-facts"></span></p>
     </div>
     <button type="button" class="round" data-close aria-label="Fermer"><svg><use href="#i-close"/></svg></button>
   </div>
@@ -193,6 +194,33 @@
         </select>
       </label>
     </div>
+    <fieldset>
+      <legend>Nutrition (facultatif)</legend>
+      <div class="pair" id="e-net-pair">
+        <label class="field">Contenu d’une unité<input id="e-net" inputmode="decimal" autocomplete="off" placeholder="ex. 400"></label>
+        <label class="field">Mesure
+          <select id="e-net-unit">
+            <option value="g">g</option>
+            <option value="kg">kg</option>
+            <option value="cl">cl</option>
+            <option value="L">L</option>
+          </select>
+        </label>
+      </div>
+      <div class="pair">
+        <label class="field">kcal pour 100 g ou ml<input id="e-kcal" inputmode="decimal" autocomplete="off" placeholder="ex. 250"></label>
+        <label class="field">Nutri-Score
+          <select id="e-score">
+            <option value="">inconnu</option>
+            <option value="a">A</option>
+            <option value="b">B</option>
+            <option value="c">C</option>
+            <option value="d">D</option>
+            <option value="e">E</option>
+          </select>
+        </label>
+      </div>
+    </fieldset>
     <label class="field">Code-barres (facultatif)
       <span class="with-button">
         <input id="e-barcode" inputmode="numeric" autocomplete="off">

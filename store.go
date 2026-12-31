@@ -52,6 +52,16 @@ CREATE TABLE IF NOT EXISTS photos (
 	data       BLOB NOT NULL
 );`
 
+// migrations s'appliquent dans l'ordre après schema ; PRAGMA user_version
+// retient combien l'ont déjà été.
+var migrations = []string{`
+ALTER TABLE products ADD COLUMN net REAL NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN net_unit TEXT NOT NULL DEFAULT '';
+ALTER TABLE products ADD COLUMN kcal REAL;
+ALTER TABLE products ADD COLUMN nutriscore TEXT NOT NULL DEFAULT '';
+ALTER TABLE products ADD COLUMN nutrition_checked INTEGER NOT NULL DEFAULT 0; -- déjà cherché dans Open Food Facts
+`}
+
 type Product struct {
 	ID        int64   `json:"id"`
 	Barcode   string  `json:"barcode"`
@@ -62,6 +72,8 @@ type Product struct {
 	Quantity  float64 `json:"quantity"`
 	Photo     string  `json:"photo"` // URL de la photo, vide s'il n'y en a pas
 	UpdatedAt int64   `json:"updatedAt"`
+
+	Nutrition Nutrition `json:"nutrition"`
 }
 
 // Movement est une ligne d'historique : une entrée (delta > 0) ou une sortie
@@ -84,6 +96,8 @@ type ProductPatch struct {
 	Category *string  `json:"category"`
 	Unit     *string  `json:"unit"`
 	Quantity *float64 `json:"quantity"`
+
+	Nutrition *Nutrition `json:"nutrition"` // remplacée en bloc
 }
 
 type Store struct{ db *sql.DB }
@@ -96,11 +110,36 @@ func openStore(path string) (*Store, error) {
 	}
 	// Une seule connexion : les écritures sont sérialisées, pas de SQLITE_BUSY.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ouverture de la base %s : %w", path, err)
 	}
 	return &Store{db}, nil
+}
+
+func migrate(db *sql.DB) error {
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	var done int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&done); err != nil {
+		return err
+	}
+	for i := done; i < len(migrations); i++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(migrations[i] + fmt.Sprintf("PRAGMA user_version = %d;", i+1))
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -112,13 +151,15 @@ type querier interface {
 }
 
 const selectProduct = `
-SELECT p.id, COALESCE(p.barcode, ''), p.name, p.kind, p.category, p.unit, p.quantity, p.updated_at, COALESCE(ph.hash, '')
+SELECT p.id, COALESCE(p.barcode, ''), p.name, p.kind, p.category, p.unit, p.quantity, p.updated_at, COALESCE(ph.hash, ''),
+	p.net, p.net_unit, p.kcal, p.nutriscore
 FROM products p LEFT JOIN photos ph ON ph.product_id = p.id `
 
 func scanProduct(row interface{ Scan(...any) error }) (Product, error) {
 	var p Product
 	var hash string
-	err := row.Scan(&p.ID, &p.Barcode, &p.Name, &p.Kind, &p.Category, &p.Unit, &p.Quantity, &p.UpdatedAt, &hash)
+	err := row.Scan(&p.ID, &p.Barcode, &p.Name, &p.Kind, &p.Category, &p.Unit, &p.Quantity, &p.UpdatedAt, &hash,
+		&p.Nutrition.Net, &p.Nutrition.NetUnit, &p.Nutrition.Kcal, &p.Nutrition.Score)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, errNotFound
 	}
@@ -179,9 +220,11 @@ func (s *Store) Create(ctx context.Context, p Product) (Product, error) {
 	return s.inTx(ctx, func(tx *sql.Tx) (int64, error) {
 		now := time.Now().Unix()
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO products (barcode, name, kind, category, unit, quantity, created_at, updated_at)
-			 VALUES (NULLIF(?, ''), ?, ?, ?, ?, 0, ?, ?)`,
-			p.Barcode, p.Name, p.Kind, p.Category, p.Unit, now, now)
+			`INSERT INTO products (barcode, name, kind, category, unit, quantity, created_at, updated_at,
+				net, net_unit, kcal, nutriscore, nutrition_checked)
+			 VALUES (NULLIF(?, ''), ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+			p.Barcode, p.Name, p.Kind, p.Category, p.Unit, now, now,
+			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, p.Nutrition != Nutrition{})
 		if err != nil {
 			return 0, barcodeErr(err)
 		}
@@ -202,8 +245,12 @@ func (s *Store) Update(ctx context.Context, id int64, patch ProductPatch) (Produ
 		before := p.Quantity
 		patch.apply(&p)
 		_, err = tx.ExecContext(ctx,
-			`UPDATE products SET barcode = NULLIF(?, ''), name = ?, kind = ?, category = ?, unit = ?, updated_at = ? WHERE id = ?`,
-			p.Barcode, p.Name, p.Kind, p.Category, p.Unit, time.Now().Unix(), id)
+			`UPDATE products SET barcode = NULLIF(?1, ''), name = ?2, kind = ?3, category = ?4, unit = ?5, updated_at = ?6,
+				net = ?7, net_unit = ?8, kcal = ?9, nutriscore = ?10,
+				nutrition_checked = nutrition_checked AND barcode IS NULLIF(?1, '')
+			 WHERE id = ?11`,
+			p.Barcode, p.Name, p.Kind, p.Category, p.Unit, time.Now().Unix(),
+			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, id)
 		if err != nil {
 			return 0, barcodeErr(err)
 		}
@@ -357,6 +404,9 @@ func (patch ProductPatch) apply(p *Product) {
 	}
 	if patch.Quantity != nil {
 		p.Quantity = *patch.Quantity
+	}
+	if patch.Nutrition != nil {
+		p.Nutrition = *patch.Nutrition
 	}
 }
 
