@@ -29,9 +29,10 @@
 <header class="top">
   <nav class="tabs" aria-label="Vues">
     <a href="#stocks">Stocks</a>
-    <a href="#stats">Statistiques</a>
+    <a href="#courses">Courses<span class="count" id="shop-count" hidden></span></a>
+    <a href="#stats">Stats</a>
   </nav>
-  <button type="button" class="btn quiet" id="new"><svg><use href="#i-plus"/></svg>Nouveau</button>
+  <button type="button" class="btn quiet" id="new"><svg><use href="#i-plus"/></svg><span>Nouveau</span></button>
 </header>
 
 <p id="offline" class="banner" hidden>Hors ligne : dernières quantités connues, sans modification possible.</p>
@@ -41,12 +42,21 @@
   <input type="search" id="search" placeholder="Rechercher un produit" aria-label="Rechercher un produit" autocomplete="off" enterkeyhint="search">
   <div class="chips" id="filters" role="group" aria-label="Filtrer les produits">
     <button type="button" data-filter="all" aria-pressed="true">Tout</button>
+    <button type="button" data-filter="soon" aria-pressed="false">À consommer vite<span class="count" id="soon-count" hidden></span></button>
     <button type="button" data-filter="nourriture" aria-pressed="false">Nourriture</button>
     <button type="button" data-filter="boisson" aria-pressed="false">Boissons</button>
     <button type="button" data-filter="empty" aria-pressed="false">Épuisés</button>
   </div>
+  <div class="chips" id="places" role="group" aria-label="Filtrer par emplacement" hidden></div>
   <ul id="list"></ul>
   <div id="empty" class="empty" hidden><strong></strong><span></span></div>
+</main>
+
+<main id="view-shopping" hidden>
+  <h1 class="sr">Liste de courses</h1>
+  <ul id="shop-list"></ul>
+  <button type="button" class="btn quiet wide" id="shop-share" hidden></button>
+  <div id="shop-empty" class="empty" hidden><strong></strong><span></span></div>
 </main>
 
 <main id="view-stats" hidden>
@@ -77,15 +87,27 @@
         <details><summary>Voir les chiffres</summary><table id="s-table"></table></details>
       </figure>
       <figure class="card">
-        <figcaption>Sorties par catégorie</figcaption>
+        <figcaption>Consommé par catégorie</figcaption>
         <ul class="bars out-bars" id="s-out-categories"></ul>
       </figure>
       <figure class="card">
         <figcaption>Produits les plus consommés</figcaption>
         <ul class="bars out-bars" id="s-out-products"></ul>
       </figure>
-      <p class="note">Une quantité corrigée dans la fiche d’un produit n’est comptée ni en entrée, ni en sortie. Un article compté à l’unité figure aussi dans les kilos, les litres et les calories si sa fiche indique son contenu et ses kcal.</p>
+      <figure class="card" id="s-wasted">
+        <figcaption>Produits les plus jetés</figcaption>
+        <ul class="bars out-bars" id="s-wasted-products"></ul>
+      </figure>
+      <p class="note">Ce qui est jeté n’est pas compté comme consommé. Une quantité corrigée dans la fiche d’un produit n’est comptée ni en entrée, ni en sortie. Un article compté à l’unité figure aussi dans les kilos, les litres et les calories si sa fiche indique son contenu et ses kcal.</p>
     </div>
+  </section>
+  <section aria-labelledby="s-backup-title">
+    <h2 id="s-backup-title">Sauvegarde</h2>
+    <div class="downloads">
+      <a class="btn quiet" href="/api/backup" download>Base complète</a>
+      <a class="btn quiet" href="/api/export.csv" download>Liste en CSV</a>
+    </div>
+    <p class="note">La base complète contient tout, photos et historique compris, et permet de tout restaurer. Le CSV s’ouvre dans un tableur.</p>
   </section>
 </main>
 
@@ -98,12 +120,20 @@
   <li class="row">
     <button type="button" class="open">
       <span class="thumb"><svg><use/></svg><img alt="" loading="lazy" hidden></span>
-      <span class="label"><span class="name"></span><span class="meta"><span class="nutri" hidden></span><span class="category"></span></span></span>
+      <span class="label"><span class="name"></span><span class="meta"><span class="badge" hidden></span><span class="expiry" hidden></span><span class="category"></span></span></span>
     </button>
     <button type="button" class="step minus"><svg><use href="#i-minus"/></svg></button>
     <span class="qty"><b></b><small></small></span>
     <button type="button" class="step plus"><svg><use href="#i-plus"/></svg></button>
   </li>
+</template>
+
+<template id="lot">
+  <div class="lot">
+    <label class="field">Quantité<input class="lot-quantity" inputmode="decimal" autocomplete="off"></label>
+    <label class="field">Périme le<input class="lot-date" type="date"></label>
+    <button type="button" class="step" aria-label="Retirer cette date"><svg><use href="#i-close"/></svg></button>
+  </div>
 </template>
 
 <!-- Scanner -->
@@ -120,6 +150,7 @@
   </div>
   <div class="scan-bottom">
     <p id="scan-status" role="status"></p>
+    <button type="button" class="btn" id="scan-burst" aria-pressed="false"></button>
     <button type="button" class="btn light" id="scan-add" hidden>Ajouter ce produit</button>
     <label class="btn light" id="scan-photo" hidden><svg><use href="#i-camera"/></svg>Photographier le code<input type="file" accept="image/*" capture="environment"></label>
     <form id="scan-manual">
@@ -136,20 +167,28 @@
     <div>
       <h2 id="p-name"></h2>
       <p class="stock"><b id="p-qty"></b> en stock</p>
-      <p class="facts"><span class="nutri" id="p-score" hidden></span><span id="p-facts"></span></p>
+      <p class="facts" id="p-facts"></p>
     </div>
     <button type="button" class="round" data-close aria-label="Fermer"><svg><use href="#i-close"/></svg></button>
   </div>
+  <p class="scores" id="p-scores"></p>
   <div class="amount">
     <button type="button" class="step" id="p-less" aria-label="Diminuer"><svg><use href="#i-minus"/></svg></button>
     <input id="p-amount" inputmode="decimal" autocomplete="off" aria-label="Quantité à entrer ou sortir">
     <button type="button" class="step" id="p-more" aria-label="Augmenter"><svg><use href="#i-plus"/></svg></button>
   </div>
+  <label class="field" id="p-expires-field">Péremption de ce qui entre (facultatif)<input type="date" id="p-expires"></label>
   <p class="error" id="p-error" role="alert"></p>
   <div class="actions">
     <button type="button" class="btn out" id="p-out"></button>
     <button type="button" class="btn in" id="p-in"></button>
   </div>
+  <button type="button" class="btn quiet danger wide" id="p-waste"></button>
+  <section id="p-dates">
+    <h3>Dates de péremption</h3>
+    <ul id="p-lots"></ul>
+    <p class="hint">Une sortie prend d’abord la date la plus proche.</p>
+  </section>
   <section>
     <h3>Derniers mouvements</h3>
     <ol id="p-history"></ol>
@@ -194,8 +233,19 @@
         </select>
       </label>
     </div>
+    <div class="pair">
+      <label class="field">Stock minimum<input id="e-min" inputmode="decimal" autocomplete="off" placeholder="facultatif"></label>
+      <label class="field">Emplacement<input id="e-location" list="e-places" maxlength="60" autocomplete="off" placeholder="facultatif"></label>
+    </div>
+    <datalist id="e-places"></datalist>
+    <p class="hint under">En dessous du stock minimum, le produit passe dans la liste de courses.</p>
     <fieldset>
-      <legend>Nutrition (facultatif)</legend>
+      <legend>Dates de péremption (facultatif)</legend>
+      <div id="e-lots"></div>
+      <button type="button" class="btn quiet" id="e-lot-add"><svg><use href="#i-plus"/></svg>Ajouter une date</button>
+    </fieldset>
+    <fieldset>
+      <legend>Nutrition et environnement (facultatif)</legend>
       <div class="pair" id="e-net-pair">
         <label class="field">Contenu d’une unité<input id="e-net" inputmode="decimal" autocomplete="off" placeholder="ex. 400"></label>
         <label class="field">Mesure
@@ -217,6 +267,29 @@
             <option value="c">C</option>
             <option value="d">D</option>
             <option value="e">E</option>
+          </select>
+        </label>
+      </div>
+      <div class="pair">
+        <label class="field">NOVA
+          <select id="e-nova">
+            <option value="0">inconnue</option>
+            <option value="1">1 · peu ou pas transformé</option>
+            <option value="2">2 · ingrédient culinaire</option>
+            <option value="3">3 · transformé</option>
+            <option value="4">4 · ultra-transformé</option>
+          </select>
+        </label>
+        <label class="field">Green-Score
+          <select id="e-green">
+            <option value="">inconnu</option>
+            <option value="a-plus">A+</option>
+            <option value="a">A</option>
+            <option value="b">B</option>
+            <option value="c">C</option>
+            <option value="d">D</option>
+            <option value="e">E</option>
+            <option value="f">F</option>
           </select>
         </label>
       </div>

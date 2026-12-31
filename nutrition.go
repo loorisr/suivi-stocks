@@ -16,10 +16,16 @@ type Nutrition struct {
 	NetUnit string   `json:"netUnit"` // g, kg, cl ou L
 	Kcal    *float64 `json:"kcal"`    // pour 100 g ou 100 ml ; nil si inconnu (0 pour de l'eau)
 	Score   string   `json:"score"`   // Nutri-Score, de a à e, ou vide
+	Nova    int      `json:"nova"`    // degré de transformation, de 1 à 4 ; 0 s'il est inconnu
+	Green   string   `json:"green"`   // Green-Score, de a-plus à f, ou vide
 }
 
 const (
 	maxKcal = 900 // pour 100 g : de la matière grasse pure
+
+	// nutritionLevel est noté dans nutrition_checked après une recherche. Le
+	// niveau 1 date d'avant NOVA et le Green-Score : seuls eux sont alors cherchés.
+	nutritionLevel = 2
 
 	// Open Food Facts accepte 15 lectures par minute : on en laisse pour les scans.
 	nutritionPause = 10 * time.Second
@@ -47,10 +53,19 @@ func (n *Nutrition) normalize() error {
 	if n.Score != "" && !isScore(n.Score) {
 		return badRequest("Nutri-Score inconnu (de A à E)")
 	}
+	if n.Nova < 0 || n.Nova > 4 {
+		return badRequest("groupe NOVA inconnu (de 1 à 4)")
+	}
+	n.Green = strings.ToLower(n.Green)
+	if n.Green != "" && !isGreenScore(n.Green) {
+		return badRequest("Green-Score inconnu (de A+ à F)")
+	}
 	return nil
 }
 
 func isScore(s string) bool { return len(s) == 1 && s[0] >= 'a' && s[0] <= 'e' }
+
+func isGreenScore(s string) bool { return s == "a-plus" || s == "f" || isScore(s) }
 
 // addProduct ajoute une quantité d'un article telle qu'elle est comptée, plus,
 // quand on les connaît, son poids (ou son volume) et ses calories ("kcal").
@@ -69,11 +84,13 @@ func (a amounts) addProduct(quantity float64, unit string, n Nutrition) {
 	}
 }
 
-// offNutrition reprend les valeurs d'Open Food Facts. La base est collaborative :
+// nutrition reprend les valeurs d'Open Food Facts. La base est collaborative :
 // une valeur absente ou absurde est ignorée. Les nombres y sont parfois du texte.
-func offNutrition(quantity any, unit, score string, nutriments map[string]any) Nutrition {
+func (p *offProduct) nutrition() Nutrition {
 	var n Nutrition
-	if q, ok := toFloat(quantity); ok && round3(q/1000) > 0 && q <= 100_000 {
+	nutriments, _ := p.Nutriments.(map[string]any)
+	unit := p.QuantityUnit
+	if q, ok := toFloat(p.NetQuantity); ok && round3(q/1000) > 0 && q <= 100_000 {
 		switch large := q >= 1000; {
 		case unit == "g" && large:
 			n.Net, n.NetUnit = round3(q/1000), "kg"
@@ -95,8 +112,14 @@ func offNutrition(quantity any, unit, score string, nutriments map[string]any) N
 		kcal = round3(kcal)
 		n.Kcal = &kcal
 	}
-	if isScore(score) { // sinon « unknown » ou « not-applicable »
-		n.Score = score
+	if isScore(p.Score) { // sinon « unknown » ou « not-applicable »
+		n.Score = p.Score
+	}
+	if nova, ok := toFloat(p.Nova); ok && nova >= 1 && nova <= 4 {
+		n.Nova = int(nova)
+	}
+	if isGreenScore(p.Green) {
+		n.Green = p.Green
 	}
 	return n
 }
@@ -167,7 +190,7 @@ func (a *API) wakeNutrition() {
 // Unchecked liste les articles à chercher (seuls ID et Barcode sont remplis).
 func (s *Store) Unchecked(ctx context.Context) ([]Product, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, barcode FROM products WHERE NOT nutrition_checked AND NOT deleted AND barcode IS NOT NULL ORDER BY id")
+		"SELECT id, barcode FROM products WHERE nutrition_checked < ? AND NOT deleted AND barcode IS NOT NULL ORDER BY id", nutritionLevel)
 	if err != nil {
 		return nil, err
 	}
@@ -184,15 +207,18 @@ func (s *Store) Unchecked(ctx context.Context) ([]Product, error) {
 }
 
 // FillNutrition remplit seulement ce qui manque : une valeur saisie à la main
-// l'emporte. Rien n'est fait si le code-barres a changé entre-temps.
+// l'emporte, et une valeur effacée après une première recherche ne revient pas.
+// Rien n'est fait si le code-barres a changé entre-temps.
 func (s *Store) FillNutrition(ctx context.Context, id int64, barcode string, n Nutrition) error {
 	_, err := s.db.ExecContext(ctx, `
 UPDATE products SET
-	net        = CASE WHEN net = 0 THEN ? ELSE net END,
-	net_unit   = CASE WHEN net = 0 THEN ? ELSE net_unit END,
-	kcal       = COALESCE(kcal, ?),
-	nutriscore = CASE WHEN nutriscore = '' THEN ? ELSE nutriscore END,
-	nutrition_checked = 1
-WHERE id = ? AND barcode = ?`, n.Net, n.NetUnit, n.Kcal, n.Score, id, barcode)
+	net        = CASE WHEN nutrition_checked = 0 AND net = 0 THEN ? ELSE net END,
+	net_unit   = CASE WHEN nutrition_checked = 0 AND net = 0 THEN ? ELSE net_unit END,
+	kcal       = CASE WHEN nutrition_checked = 0 AND kcal IS NULL THEN ? ELSE kcal END,
+	nutriscore = CASE WHEN nutrition_checked = 0 AND nutriscore = '' THEN ? ELSE nutriscore END,
+	nova       = CASE WHEN nova = 0 THEN ? ELSE nova END,
+	greenscore = CASE WHEN greenscore = '' THEN ? ELSE greenscore END,
+	nutrition_checked = ?
+WHERE id = ? AND barcode = ?`, n.Net, n.NetUnit, n.Kcal, n.Score, n.Nova, n.Green, nutritionLevel, id, barcode)
 	return err
 }

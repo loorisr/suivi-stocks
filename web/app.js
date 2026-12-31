@@ -1,6 +1,7 @@
 import { Scanner, decodePhoto, loadDecoder } from './scanner.js';
 import { renderStats } from './stats.js';
-import { $, number, withUnit } from './format.js';
+import { renderShopping, shareList } from './shopping.js';
+import { $, SOON, byName, daysUntil, el, formatDay, number, plural, relativeDay, round3, saved, withUnit } from './format.js';
 
 // Catégories proposées ; on peut en écrire d'autres. Celles-ci sont aussi
 // attribuées automatiquement après un scan (voir categoryTags dans lookup.go).
@@ -9,13 +10,15 @@ const CATEGORIES = {
     'Petit-déjeuner', 'Plats préparés', 'Sauces & condiments', 'Surgelés', 'Viandes & poissons'],
   boisson: ['Bières', 'Café & thé', 'Eaux', 'Jus', 'Sodas', 'Spiritueux', 'Vins'],
 };
+const PLACES = ['Cave', 'Congélateur', 'Frigo', 'Placard'];
+const NOVA = ['', 'peu ou pas transformé', 'ingrédient culinaire', 'transformé', 'ultra-transformé'];
 
 const dateTime = new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
-const byName = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
 
 const products = new Map();
 let loaded = false;
 let filter = 'all';
+let place = ''; // emplacement choisi, vide pour tous
 
 /* ---------- Outils ---------- */
 
@@ -43,13 +46,13 @@ async function api(method, path, body) {
 }
 
 const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-const round3 = (n) => Math.round(n * 1000) / 1000;
 
 // « 1,5 » ou « 1.5 » ; NaN si ce n'est pas un nombre.
 function parseNumber(text) {
   const s = text.replace(/[\s\u00a0\u202f]/g, '').replace(',', '.');
   return /^\d*\.?\d+$|^\d+\.$/.test(s) ? round3(Number(s)) : NaN;
 }
+const decimal = (n) => String(n).replace('.', ',');
 
 function setImage(img, src) {
   img.hidden = !src;
@@ -57,28 +60,33 @@ function setImage(img, src) {
   else img.removeAttribute('src');
 }
 
-// Une réponse mise en cache par une ancienne version n'a pas de nutrition.
-const nutrition = (p) => p.nutrition ?? { net: 0, netUnit: '', kcal: null, score: '' };
+// Une réponse mise en cache par une ancienne version n'a pas toutes ces valeurs.
+const nutrition = (p) => ({ net: 0, netUnit: '', kcal: null, score: '', nova: 0, green: '', ...p.nutrition });
+const lotsOf = (p) => p.lots ?? [];
 
-function setScore(badge, score) {
-  badge.hidden = !score;
-  badge.dataset.score = score;
-  badge.textContent = score.toUpperCase();
-  badge.role = 'img';
-  badge.ariaLabel = `Nutri-Score ${score.toUpperCase()}`;
-}
+// Jours restants avant la première date de péremption ; Infinity sans date.
+const daysLeft = (p) => (lotsOf(p).length ? daysUntil(p.lots[0].expires) : Infinity);
+const expiryClass = (days) => (days < 0 ? 'late' : days <= SOON ? 'soon' : '');
 
 let toastTimer;
-function toast(message, bad = false) {
-  const el = $('toast');
+// onUndo ajoute un bouton « Annuler » et laisse plus de temps pour le toucher.
+function toast(message, bad = false, onUndo = null) {
+  const box = $('toast');
+  const hide = () => box.classList.remove('on');
   // Un <dialog> modal passe devant tout le reste : le message doit être dedans.
-  (openDialogs.at(-1) ?? document.body).append(el);
-  el.textContent = message;
-  el.classList.toggle('bad', bad);
-  el.offsetWidth; // redémarre la transition après le déplacement
-  el.classList.add('on');
+  (openDialogs.at(-1) ?? document.body).append(box);
+  box.replaceChildren(el('span', '', message));
+  if (onUndo) {
+    const btn = el('button', '', 'Annuler');
+    btn.type = 'button';
+    btn.onclick = () => { hide(); onUndo(); };
+    box.append(btn);
+  }
+  box.classList.toggle('bad', bad);
+  box.offsetWidth; // redémarre la transition après le déplacement
+  box.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('on'), bad ? 4500 : 2500);
+  toastTimer = setTimeout(hide, onUndo ? 6000 : bad ? 4500 : 2500);
 }
 
 const openDialogs = [];
@@ -117,7 +125,7 @@ function makeRow(id) {
       const p = products.get(id);
       // ±1 n'a pas de sens pour des grammes ou des litres : on demande combien.
       if (p.unit) openProduct(p, delta > 0 ? 'in' : 'out');
-      else move(p, delta).catch((err) => toast(err.message, true));
+      else move(p, delta).then(announce).catch((err) => toast(err.message, true));
     };
   }
   return row;
@@ -126,8 +134,19 @@ function makeRow(id) {
 function fillRow(row, p) {
   row.classList.toggle('none', p.quantity === 0);
   row.querySelector('.name').textContent = p.name;
-  row.querySelector('.category').textContent = p.category;
-  setScore(row.querySelector('.nutri'), nutrition(p).score);
+  row.querySelector('.category').textContent = [p.category, p.location].filter(Boolean).join(' · ');
+  const { score } = nutrition(p);
+  const badge = row.querySelector('.badge');
+  badge.hidden = !score;
+  badge.dataset.score = score;
+  badge.textContent = score.toUpperCase();
+  badge.role = 'img';
+  badge.ariaLabel = `Nutri-Score ${score.toUpperCase()}`;
+  const days = daysLeft(p);
+  const expiry = row.querySelector('.expiry');
+  expiry.hidden = days > SOON;
+  expiry.className = `expiry ${expiryClass(days)}`;
+  expiry.textContent = days < 0 ? 'Périmé' : days === 0 ? 'Aujourd’hui' : days === 1 ? 'Demain' : plural(days, 'jour');
   row.querySelector('use').setAttribute('href', `#i-${p.kind}`);
   setImage(row.querySelector('img'), p.photo);
   row.querySelector('.qty b').textContent = number.format(p.quantity);
@@ -138,11 +157,19 @@ function fillRow(row, p) {
 }
 
 function render() {
+  const all = [...products.values()];
+  renderShopping(all, loaded);
+  renderPlaces(all);
+  const soon = all.filter((p) => daysLeft(p) <= SOON).length;
+  $('soon-count').textContent = soon;
+  $('soon-count').hidden = soon === 0;
+
   const words = fold($('search').value).split(/\s+/).filter(Boolean);
-  const visible = [...products.values()]
-    .filter((p) => filter === 'all' || (filter === 'empty' ? p.quantity === 0 : p.kind === filter))
-    .filter((p) => { const text = fold(`${p.name} ${p.category} ${p.barcode}`); return words.every((w) => text.includes(w)); })
-    .sort((a, b) => byName.compare(a.name, b.name) || a.id - b.id);
+  const kept = { all: () => true, soon: (p) => daysLeft(p) <= SOON, empty: (p) => p.quantity === 0 }[filter] ?? ((p) => p.kind === filter);
+  const visible = all
+    .filter((p) => kept(p) && (!place || p.location === place))
+    .filter((p) => { const text = fold(`${p.name} ${p.category} ${p.location ?? ''} ${p.barcode}`); return words.every((w) => text.includes(w)); })
+    .sort((a, b) => (filter === 'soon' && daysLeft(a) - daysLeft(b)) || byName.compare(a.name, b.name) || a.id - b.id);
 
   const nodes = visible.map((p) => {
     if (!rows.has(p.id)) rows.set(p.id, makeRow(p.id));
@@ -157,14 +184,37 @@ function render() {
   $('empty').hidden = !loaded || visible.length > 0;
   if (products.size === 0) {
     title.textContent = 'Aucun produit pour l’instant';
-    text.textContent = 'Touchez Entrée pour scanner un premier article, ou Nouveau pour le saisir.';
-  } else if (filter === 'empty' && words.length === 0) {
+    text.textContent = 'Touchez Entrée pour scanner un premier article, ou + pour le saisir.';
+  } else if (filter === 'empty' && words.length === 0 && !place) {
     title.textContent = 'Rien d’épuisé';
     text.textContent = 'Tous vos produits sont en stock.';
+  } else if (filter === 'soon' && words.length === 0 && !place) {
+    title.textContent = 'Rien à consommer vite';
+    text.textContent = `Aucune date de péremption connue dans les ${SOON} jours.`;
   } else {
     title.textContent = 'Aucun produit trouvé';
     text.textContent = 'Essayez un autre mot ou un autre filtre.';
   }
+}
+
+// Les emplacements utilisés ; « Partout » les réunit.
+function renderPlaces(all) {
+  const names = [...new Set(all.map((p) => p.location).filter(Boolean))].sort(byName.compare);
+  if (!names.includes(place)) place = '';
+  const box = $('places');
+  box.hidden = names.length === 0;
+  const wanted = ['', ...names];
+  // Ne pas recréer les mêmes boutons : cela ferait perdre le focus.
+  if (wanted.length !== box.children.length || wanted.some((name, i) => name !== box.children[i].dataset.place)) {
+    box.replaceChildren(...wanted.map((name) => {
+      const btn = el('button', '', name || 'Partout');
+      btn.type = 'button';
+      btn.dataset.place = name;
+      btn.onclick = () => { place = name; render(); };
+      return btn;
+    }));
+  }
+  for (const b of box.children) b.ariaPressed = String(b.dataset.place === place);
 }
 
 function remember(p) {
@@ -194,10 +244,38 @@ async function load() {
 // Les mouvements partent un par un, pour qu'une rafale de touches affiche
 // toujours la quantité la plus récente.
 let queue = Promise.resolve();
-function move(p, delta) {
-  const sent = queue.then(() => api('POST', `/api/products/${p.id}/movements`, { delta })).then(remember);
+function enqueue(request) {
+  const sent = queue.then(request);
   queue = sent.catch(() => {});
   return sent;
+}
+
+// options : expires (péremption d'une entrée) ou wasted (sortie jetée).
+function move({ id }, delta, options) {
+  return enqueue(async () => {
+    const { movement, ...p } = await api('POST', `/api/products/${id}/movements`, { delta, ...options });
+    return { p: remember(p), delta, movement, wasted: options?.wasted };
+  });
+}
+
+function announce({ p, delta, movement, wasted }) {
+  const change = `${delta > 0 ? '+' : '−'}${withUnit(Math.abs(delta), p.unit)}${wasted ? ' (jeté)' : ''}`;
+  toast(`${p.name} : ${change}, ${withUnit(p.quantity, p.unit)} en stock`, false, () => undo(p.id, movement));
+}
+
+async function undo(id, movement) {
+  try {
+    await enqueue(async () => remember(await api('DELETE', `/api/products/${id}/movements/${movement}`)));
+    toast('Mouvement annulé');
+  } catch (err) {
+    toast(err.message, true);
+  }
+  if ($('product').open && current.id === id) {
+    current = products.get(id) ?? current;
+    fillProduct();
+    loadHistory();
+  }
+  if (location.hash === '#stats') loadStats();
 }
 
 $('search').oninput = render;
@@ -241,12 +319,14 @@ async function loadStats() {
 
 function openCategory(kind, category) {
   $('search').value = category;
+  place = '';
   setFilter(kind);
   location.hash = '#stocks';
 }
 
 function openEmpty() {
   $('search').value = '';
+  place = '';
   setFilter('empty');
   location.hash = '#stocks';
 }
@@ -265,17 +345,25 @@ $('s-period').onclick = (e) => {
   loadStats();
 };
 
+const VIEWS = { '#stocks': 'view-stocks', '#courses': 'view-shopping', '#stats': 'view-stats' };
+
 function showView() {
-  const stats = location.hash === '#stats';
-  $('view-stats').hidden = !stats;
-  $('view-stocks').hidden = stats;
-  for (const a of document.querySelectorAll('.tabs a')) {
-    a.ariaCurrent = (a.hash === '#stats') === stats ? 'page' : null;
-  }
+  const shown = location.hash in VIEWS ? location.hash : '#stocks';
+  for (const [hash, id] of Object.entries(VIEWS)) $(id).hidden = hash !== shown;
+  for (const a of document.querySelectorAll('.tabs a')) a.ariaCurrent = a.hash === shown ? 'page' : null;
   scrollTo(0, 0);
-  if (stats) loadStats();
+  if (shown === '#stats') loadStats();
 }
 addEventListener('hashchange', showView);
+
+$('shop-share').onclick = async () => {
+  try {
+    const message = await shareList();
+    if (message) toast(message);
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
 
 /* ---------- Fiche produit ---------- */
 
@@ -287,13 +375,33 @@ function fillProduct() {
   $('p-qty').textContent = withUnit(p.quantity, p.unit);
   $('p-icon').setAttribute('href', `#i-${p.kind}`);
   setImage($('p-photo'), p.photo);
-  const { net, netUnit, kcal, score } = nutrition(p);
-  setScore($('p-score'), score);
+  const { net, netUnit, kcal, score, nova, green } = nutrition(p);
   const perUnit = !p.unit && net > 0;
   $('p-facts').textContent = [
+    p.location,
     perUnit && `${withUnit(net, netUnit)} l’unité`,
     kcal !== null && `${withUnit(kcal, 'kcal')} pour 100\u00a0${/^(L|cl)$/.test(p.unit || netUnit) ? 'ml' : 'g'}`,
   ].filter(Boolean).join(' · ');
+
+  $('p-scores').replaceChildren(...[
+    ['Nutri-Score', score, score.toUpperCase()],
+    ['Green-Score', green, green.toUpperCase().replace('-PLUS', '+')],
+    ['NOVA', nova && `nova-${nova}`, String(nova), NOVA[nova]],
+  ].filter(([, value]) => value).map(([name, value, text, note = '']) => {
+    const badge = el('b', 'badge', text);
+    badge.dataset.score = value;
+    return el('span', '', `${name} `, badge, note && ` ${note}`);
+  }));
+
+  const lots = lotsOf(p);
+  const undated = round3(p.quantity - lots.reduce((sum, lot) => sum + lot.quantity, 0));
+  $('p-dates').hidden = lots.length === 0;
+  $('p-lots').replaceChildren(...lots.map((lot) => {
+    const days = daysUntil(lot.expires);
+    return el('li', '', el('b', '', withUnit(lot.quantity, p.unit)), el('span', '', formatDay(lot.expires)),
+      el('span', `when ${expiryClass(days)}`, relativeDay(days)));
+  }));
+  if (undated > 0) $('p-lots').append(el('li', '', el('b', '', withUnit(undated, p.unit)), el('span', '', 'sans date')));
   fillAmount();
 }
 
@@ -302,6 +410,7 @@ function fillAmount() {
   const label = n > 0 ? ` ${withUnit(n, current.unit)}` : '';
   $('p-in').textContent = `Entrer${label}`;
   $('p-out').textContent = `Sortir${label}`;
+  $('p-waste').textContent = `Jeter${label} (périmé, abîmé…)`;
 }
 
 async function loadHistory() {
@@ -320,7 +429,7 @@ async function loadHistory() {
         return el;
       };
       if (m.correction) add('span', 'delta', 'Corrigé');
-      else add('span', `delta ${m.delta > 0 ? 'plus' : 'minus'}`, `${m.delta > 0 ? '+' : '−'}${withUnit(Math.abs(m.delta), m.unit)}`);
+      else add('span', `delta ${m.delta > 0 ? 'plus' : 'minus'}`, `${m.delta > 0 ? '+' : '−'}${withUnit(Math.abs(m.delta), m.unit)}${m.wasted ? ' jeté' : ''}`);
       add('time', '', dateTime.format(m.at * 1000));
       // Annuler plutôt que faire le mouvement inverse, qui compterait comme consommation.
       if (i === 0 && !m.correction) add('button', 'link', 'Annuler').onclick = () => undo(id, m.id);
@@ -333,25 +442,17 @@ async function loadHistory() {
   }
 }
 
-async function undo(id, movement) {
-  try {
-    current = remember(await api('DELETE', `/api/products/${id}/movements/${movement}`));
-    fillProduct();
-    toast('Mouvement annulé');
-  } catch (err) {
-    toast(err.message, true);
-  }
-  loadHistory();
-}
-
 // mode 'in' ou 'out' : un seul bouton, celui du geste en cours.
 function openProduct(p, mode) {
   current = p;
   $('p-amount').value = '1';
+  $('p-expires').value = '';
   $('p-error').textContent = '';
   $('p-history').replaceChildren();
   $('p-in').hidden = mode === 'out';
   $('p-out').hidden = mode === 'in';
+  $('p-waste').hidden = mode === 'in';
+  $('p-expires-field').hidden = mode === 'out';
   fillProduct();
   loadHistory();
   const closed = show($('product'));
@@ -360,19 +461,28 @@ function openProduct(p, mode) {
   return closed;
 }
 
-async function submitMove(sign) {
+async function submitMove(sign, wasted = false) {
   const amount = parseNumber($('p-amount').value);
   if (!(amount > 0)) {
     $('p-error').textContent = 'Indiquez une quantité supérieure à zéro.';
     return;
   }
-  const buttons = [$('p-in'), $('p-out')];
+  const options = {};
+  if (wasted) options.wasted = true;
+  if (sign > 0) {
+    if ($('p-expires').validity.badInput) {
+      $('p-error').textContent = 'La date de péremption est incomplète.';
+      return;
+    }
+    if ($('p-expires').value) options.expires = $('p-expires').value;
+  }
+  const buttons = [$('p-in'), $('p-out'), $('p-waste')];
   buttons.forEach((b) => { b.disabled = true; });
   $('p-error').textContent = '';
   try {
-    const p = await move(current, sign * amount);
+    const done = await move(current, sign * amount, options);
     $('product').close();
-    toast(`${p.name} : ${withUnit(p.quantity, p.unit)} en stock`);
+    announce(done);
   } catch (err) {
     $('p-error').textContent = err.message;
   } finally {
@@ -382,7 +492,7 @@ async function submitMove(sign) {
 
 function bump(delta) {
   const n = parseNumber($('p-amount').value) || 0;
-  $('p-amount').value = String(Math.max(delta > 0 ? 1 : 0, round3(n + delta))).replace('.', ',');
+  $('p-amount').value = decimal(Math.max(delta > 0 ? 1 : 0, round3(n + delta)));
   fillAmount();
 }
 
@@ -392,6 +502,7 @@ $('p-amount').oninput = fillAmount;
 $('p-amount').onfocus = (e) => e.target.select();
 $('p-in').onclick = () => submitMove(1);
 $('p-out').onclick = () => submitMove(-1);
+$('p-waste').onclick = () => submitMove(-1, true);
 $('p-edit').onclick = async () => {
   await openEditor(current);
   const p = products.get(current.id);
@@ -417,23 +528,62 @@ function openEditor(p) {
   editing = p.id ? p : null;
   $('e-title').textContent = editing ? 'Modifier la fiche' : 'Nouveau produit';
   $('e-name').value = p.name ?? '';
-  $('e-quantity').value = String(p.quantity).replace('.', ',');
+  setQuantityField(p.quantity);
   $('e-unit').value = p.unit ?? '';
   $('e-barcode').value = p.barcode ?? '';
   $('e-form').elements.kind.value = p.kind || 'nourriture';
   $('e-category').value = p.category ?? '';
   fillCategories();
-  const { net, netUnit, kcal, score } = nutrition(p);
-  $('e-net').value = net ? String(net).replace('.', ',') : '';
+  $('e-min').value = p.minQuantity ? decimal(p.minQuantity) : '';
+  $('e-location').value = p.location ?? '';
+  $('e-places').replaceChildren(...knownPlaces().map((name) => new Option(name, name)));
+  $('e-lots').replaceChildren();
+  for (const lot of lotsOf(p)) addLot(lot);
+  const { net, netUnit, kcal, score, nova, green } = nutrition(p);
+  $('e-net').value = net ? decimal(net) : '';
   $('e-net-unit').value = netUnit || (p.kind === 'boisson' ? 'cl' : 'g');
-  $('e-kcal').value = kcal === null ? '' : String(kcal).replace('.', ',');
+  $('e-kcal').value = kcal === null ? '' : decimal(kcal);
   $('e-score').value = score;
+  $('e-nova').value = String(nova);
+  $('e-green').value = green;
   showNet();
   $('e-error').textContent = '';
   $('e-delete').hidden = !editing;
   setPhoto(p.photoBlob, p.photo);
   return show($('editor'));
 }
+
+/* Dates de péremption : une ligne par date */
+
+function addLot({ expires, quantity }) {
+  const row = $('lot').content.firstElementChild.cloneNode(true);
+  row.querySelector('.lot-quantity').value = decimal(quantity);
+  row.querySelector('.lot-date').value = expires;
+  row.querySelector('button').onclick = () => row.remove();
+  $('e-lots').append(row);
+  return row;
+}
+
+const lotRows = () => [...$('e-lots').children].map((row) => ({
+  row,
+  expires: row.querySelector('.lot-date').value,
+  quantity: parseNumber(row.querySelector('.lot-quantity').value),
+}));
+
+$('e-lot-add').onclick = () => {
+  const dated = lotRows().reduce((sum, lot) => sum + (lot.quantity || 0), 0);
+  const left = round3((parseNumber($('e-quantity').value) || 0) - dated);
+  addLot({ expires: '', quantity: Math.max(left, 0) }).querySelector('.lot-date').focus();
+};
+
+// Une seule date qui couvrait tout le stock continue de le couvrir.
+let previousQuantity = '';
+function setQuantityField(quantity) { $('e-quantity').value = previousQuantity = decimal(quantity); }
+$('e-quantity').oninput = () => {
+  const [only, ...others] = $('e-lots').querySelectorAll('.lot-quantity');
+  if (only && !others.length && only.value === previousQuantity) only.value = $('e-quantity').value;
+  previousQuantity = $('e-quantity').value;
+};
 
 // Le contenu d'une unité n'a de sens que pour un article compté à l'unité.
 function showNet() { $('e-net-pair').hidden = $('e-unit').value !== ''; }
@@ -450,10 +600,13 @@ function fillCategories() {
 }
 for (const radio of $('e-form').elements.kind) radio.onchange = fillCategories;
 
-// « epicerie » devient « Épicerie » si elle existe déjà : une seule ligne dans les statistiques.
-function matchCategory(kind, text) {
+const knownPlaces = () => [...new Set([...PLACES, ...[...products.values()].map((p) => p.location).filter(Boolean)])].sort(byName.compare);
+
+// « epicerie » devient « Épicerie » si elle existe déjà : une seule ligne dans
+// les statistiques, un seul bouton par emplacement.
+function matchKnown(names, text) {
   const wanted = fold(text.trim());
-  return knownCategories(kind).find((name) => fold(name) === wanted) ?? text;
+  return names.find((name) => fold(name) === wanted) ?? text;
 }
 
 // Réduit la photo avant l'envoi : quelques dizaines de Ko au lieu de plusieurs Mo.
@@ -499,21 +652,45 @@ $('e-form').onsubmit = async (e) => {
   let net = $('e-net').value.trim() ? parseNumber($('e-net').value) : 0;
   if ($('e-net-pair').hidden) net ||= 0; // champ masqué : ne pas bloquer dessus
   const kcal = $('e-kcal').value.trim() ? parseNumber($('e-kcal').value) : null;
+  const minQuantity = $('e-min').value.trim() ? parseNumber($('e-min').value) : 0;
+  if (Number.isNaN(minQuantity)) return fail('e-min', 'Indiquez le stock minimum, par exemple 2.');
+  const rows = lotRows();
+  for (const { row, expires, quantity: n } of rows) {
+    const [field, message] = row.querySelector('.lot-date').validity.badInput ? ['.lot-date', 'La date de péremption est incomplète.']
+      : expires && !(n > 0) ? ['.lot-quantity', 'Indiquez combien d’articles périment à cette date.'] : [];
+    if (!field) continue;
+    $('e-error').textContent = message;
+    row.querySelector(field).focus();
+    return;
+  }
   if (Number.isNaN(net)) return fail('e-net', 'Indiquez le contenu d’une unité, par exemple 400.');
   if (Number.isNaN(kcal)) return fail('e-kcal', 'Indiquez les calories, par exemple 250.');
 
   const body = {
     name: $('e-name').value,
     kind: e.target.elements.kind.value,
-    category: matchCategory(e.target.elements.kind.value, $('e-category').value),
+    category: matchKnown(knownCategories(e.target.elements.kind.value), $('e-category').value),
+    location: matchKnown(knownPlaces(), $('e-location').value),
+    minQuantity,
     unit: $('e-unit').value,
     barcode: $('e-barcode').value,
   };
   // Quantité envoyée seulement si elle a été corrigée, pour ne pas écraser un
   // mouvement fait entre-temps depuis un autre téléphone.
   if (!editing || quantity !== editing.quantity) body.quantity = quantity;
+  // De même pour les dates. Une ligne sans date redevient du stock non daté.
+  const lots = rows.filter((lot) => lot.expires).map(({ expires, quantity: n }) => ({ expires, quantity: n }))
+    .sort((a, b) => (a.expires < b.expires ? -1 : 1));
+  if (JSON.stringify(lots) !== JSON.stringify(lotsOf(editing ?? {}))) {
+    if (round3(lots.reduce((sum, lot) => sum + lot.quantity, 0)) > quantity) {
+      return fail('e-quantity', 'Les dates portent sur plus que la quantité en stock.');
+    }
+    body.lots = lots;
+  }
   // De même pour la nutrition, que le serveur complète en arrière-plan.
-  const facts = { net, netUnit: net ? $('e-net-unit').value : '', kcal, score: $('e-score').value };
+  const facts = {
+    net, netUnit: net ? $('e-net-unit').value : '', kcal, score: $('e-score').value, nova: Number($('e-nova').value), green: $('e-green').value,
+  };
   const before = nutrition(editing ?? {});
   if (Object.keys(facts).some((key) => facts[key] !== before[key])) body.nutrition = facts;
 
@@ -554,6 +731,8 @@ const scanner = new Scanner($('video'), onCode);
 let scanMode; // 'in', 'out', ou 'pick' pour remplir le champ code-barres
 let picked;
 let unknown; // article inconnu proposé à l'ajout
+let idleStatus = ''; // message entre deux scans : consigne, ou raison de l'absence de caméra
+let burst = saved.get('rafale', false); // un mouvement par scan, sans ouvrir la fiche
 
 function scanStatus(text) { $('scan-status').textContent = text; }
 
@@ -561,12 +740,15 @@ function setScanMode(mode) {
   scanMode = mode;
   $('scan-mode').hidden = mode === 'pick';
   for (const b of $('scan-mode').children) b.ariaPressed = String(b.dataset.mode === mode);
+  $('scan-burst').hidden = mode === 'pick';
+  $('scan-burst').ariaPressed = String(burst);
+  $('scan-burst').textContent = `Rafale : ${mode === 'out' ? '−1' : '+1'} à chaque scan`;
 }
 
 function readyToScan() {
   unknown = null;
   $('scan-add').hidden = true;
-  if (!$('scanner').classList.contains('no-camera')) scanStatus('Placez le code-barres dans le cadre');
+  scanStatus(idleStatus);
   scanner.resume();
 }
 
@@ -580,12 +762,13 @@ async function startCamera() {
     await scanner.start();
     if (!$('scanner').open) return;
     $('torch').hidden = !scanner.hasTorch;
+    idleStatus = 'Placez le code-barres dans le cadre';
     readyToScan();
   } catch (err) {
     scanner.stop();
     $('scanner').classList.add('no-camera');
     $('scan-photo').hidden = false;
-    scanStatus(err.message);
+    scanStatus(idleStatus = err.message);
   }
 }
 
@@ -623,7 +806,10 @@ async function onCode(code) {
   }
   if (!$('scanner').open) return;
   if (found.product) {
-    await openProduct(remember(found.product), scanMode);
+    const p = remember(found.product);
+    // ±1 n'a pas de sens pour des grammes ou des litres : on demande combien.
+    if (burst && !p.unit) await move(p, scanMode === 'in' ? 1 : -1).then(announce).catch((err) => toast(`${p.name} : ${err.message.toLowerCase()}`, true));
+    else await openProduct(p, scanMode);
   } else if (scanMode === 'in') {
     await addUnknown(found);
   } else {
@@ -651,6 +837,11 @@ $('scan-mode').onclick = (e) => {
   if (!btn) return;
   setScanMode(btn.dataset.mode);
   readyToScan();
+};
+$('scan-burst').onclick = () => {
+  burst = !burst;
+  saved.set('rafale', burst);
+  setScanMode(scanMode);
 };
 $('scan-add').onclick = async () => {
   scanner.pause();

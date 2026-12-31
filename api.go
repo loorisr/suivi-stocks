@@ -66,6 +66,8 @@ func (a *API) routes(mux *http.ServeMux) {
 	handle("DELETE /api/products/{id}/photo", a.deletePhoto)
 	handle("GET /api/barcodes/{code}", a.barcode)
 	handle("GET /api/stats", a.stats)
+	mux.HandleFunc("GET /api/backup", a.backup)
+	mux.HandleFunc("GET /api/export.csv", a.exportCSV)
 	mux.HandleFunc("GET /api/products/{id}/photo", a.photo)
 }
 
@@ -125,17 +127,28 @@ func (a *API) move(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var in struct {
-		Delta float64 `json:"delta"`
-	}
+	var in Move
 	if err := readJSON(r, &in); err != nil {
 		return nil, err
 	}
-	delta := round3(in.Delta)
-	if delta == 0 || math.Abs(delta) > maxQuantity {
+	in.Delta = round3(in.Delta)
+	switch {
+	case in.Delta == 0 || math.Abs(in.Delta) > maxQuantity:
 		return nil, errBadQuantity
+	case in.Wasted && in.Delta > 0:
+		return nil, badRequest("seule une sortie peut être jetée")
+	case in.Expires != "" && in.Delta < 0:
+		return nil, badRequest("la date de péremption est réservée aux entrées")
+	case in.Expires != "":
+		if err := checkExpires(in.Expires); err != nil {
+			return nil, err
+		}
 	}
-	return a.store.Move(r.Context(), id, delta)
+	p, movement, err := a.store.Move(r.Context(), id, in)
+	return struct {
+		Product
+		Movement int64 `json:"movement"` // à annuler en cas d'erreur
+	}{p, movement}, err
 }
 
 func (a *API) undo(r *http.Request) (any, error) {
@@ -255,6 +268,13 @@ func (patch *ProductPatch) normalize() error {
 		}
 		patch.Category = &category
 	}
+	if patch.Location != nil {
+		location := squeeze(*patch.Location)
+		if utf8.RuneCountInString(location) > 60 {
+			return badRequest("emplacement trop long (60 caractères maximum)")
+		}
+		patch.Location = &location
+	}
 	if patch.Unit != nil {
 		if _, ok := units[*patch.Unit]; !ok {
 			return badRequest("unité inconnue")
@@ -266,6 +286,20 @@ func (patch *ProductPatch) normalize() error {
 			return errBadQuantity
 		}
 		patch.Quantity = &q
+	}
+	if patch.Min != nil {
+		q := round3(*patch.Min)
+		if q < 0 || q > maxQuantity {
+			return badRequest("stock minimum invalide")
+		}
+		patch.Min = &q
+	}
+	if patch.Lots != nil {
+		lots, err := patch.Lots.normalize()
+		if err != nil {
+			return err
+		}
+		patch.Lots = &lots
 	}
 	if patch.Nutrition != nil {
 		return patch.Nutrition.normalize()

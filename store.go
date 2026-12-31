@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -19,6 +20,8 @@ var (
 	errInsufficient = errors.New("stock insuffisant")
 	errBarcodeTaken = errors.New("ce code-barres est déjà utilisé par un autre produit")
 	errNotLast      = errors.New("seul le dernier mouvement peut être annulé")
+
+	errTooManyDated = badRequest("les dates de péremption portent sur plus que la quantité en stock")
 )
 
 const schema = `
@@ -60,6 +63,19 @@ ALTER TABLE products ADD COLUMN net_unit TEXT NOT NULL DEFAULT '';
 ALTER TABLE products ADD COLUMN kcal REAL;
 ALTER TABLE products ADD COLUMN nutriscore TEXT NOT NULL DEFAULT '';
 ALTER TABLE products ADD COLUMN nutrition_checked INTEGER NOT NULL DEFAULT 0; -- déjà cherché dans Open Food Facts
+`, `
+ALTER TABLE products ADD COLUMN min_quantity REAL NOT NULL DEFAULT 0; -- à racheter en dessous ; 0 : non suivi
+ALTER TABLE products ADD COLUMN location TEXT NOT NULL DEFAULT '';
+ALTER TABLE products ADD COLUMN nova INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN greenscore TEXT NOT NULL DEFAULT '';
+ALTER TABLE movements ADD COLUMN wasted INTEGER NOT NULL DEFAULT 0; -- sortie jetée, et non consommée
+ALTER TABLE movements ADD COLUMN lots TEXT NOT NULL DEFAULT '[]'; -- ce que le mouvement a changé aux lots, pour l'annuler
+CREATE TABLE lots (
+	product_id INTEGER NOT NULL REFERENCES products(id),
+	expires_on TEXT NOT NULL, -- AAAA-MM-JJ
+	quantity   REAL NOT NULL CHECK (quantity > 0),
+	PRIMARY KEY (product_id, expires_on)
+) WITHOUT ROWID;
 `}
 
 type Product struct {
@@ -68,9 +84,12 @@ type Product struct {
 	Name      string  `json:"name"`
 	Kind      string  `json:"kind"`     // nourriture ou boisson
 	Category  string  `json:"category"` // texte libre, vide si non précisée
+	Location  string  `json:"location"` // où il est rangé : texte libre aussi
 	Unit      string  `json:"unit"`
 	Quantity  float64 `json:"quantity"`
-	Photo     string  `json:"photo"` // URL de la photo, vide s'il n'y en a pas
+	Min       float64 `json:"minQuantity"` // à racheter en dessous ; 0 s'il n'est pas suivi
+	Lots      Lots    `json:"lots"`        // dates de péremption connues
+	Photo     string  `json:"photo"`       // URL de la photo, vide s'il n'y en a pas
 	UpdatedAt int64   `json:"updatedAt"`
 
 	Nutrition Nutrition `json:"nutrition"`
@@ -85,7 +104,15 @@ type Movement struct {
 	Quantity   float64 `json:"quantity"`
 	Unit       string  `json:"unit"`
 	Correction bool    `json:"correction"`
+	Wasted     bool    `json:"wasted"` // jeté, et non consommé
 	At         int64   `json:"at"`
+}
+
+// Move est une entrée ou une sortie demandée.
+type Move struct {
+	Delta   float64 `json:"delta"`
+	Expires string  `json:"expires"` // date de péremption de ce qui entre, facultative
+	Wasted  bool    `json:"wasted"`  // sortie jetée, et non consommée
 }
 
 // ProductPatch ne modifie que les champs non nil.
@@ -94,9 +121,12 @@ type ProductPatch struct {
 	Name     *string  `json:"name"`
 	Kind     *string  `json:"kind"`
 	Category *string  `json:"category"`
+	Location *string  `json:"location"`
 	Unit     *string  `json:"unit"`
 	Quantity *float64 `json:"quantity"`
+	Min      *float64 `json:"minQuantity"`
 
+	Lots      *Lots      `json:"lots"`      // remplacés en bloc
 	Nutrition *Nutrition `json:"nutrition"` // remplacée en bloc
 }
 
@@ -152,16 +182,22 @@ type querier interface {
 
 const selectProduct = `
 SELECT p.id, COALESCE(p.barcode, ''), p.name, p.kind, p.category, p.unit, p.quantity, p.updated_at, COALESCE(ph.hash, ''),
-	p.net, p.net_unit, p.kcal, p.nutriscore
+	p.net, p.net_unit, p.kcal, p.nutriscore, p.nova, p.greenscore, p.location, p.min_quantity,
+	(SELECT json_group_array(json_object('expires', expires_on, 'quantity', quantity) ORDER BY expires_on) FROM lots WHERE product_id = p.id)
 FROM products p LEFT JOIN photos ph ON ph.product_id = p.id `
 
 func scanProduct(row interface{ Scan(...any) error }) (Product, error) {
 	var p Product
 	var hash string
+	var lots []byte
 	err := row.Scan(&p.ID, &p.Barcode, &p.Name, &p.Kind, &p.Category, &p.Unit, &p.Quantity, &p.UpdatedAt, &hash,
-		&p.Nutrition.Net, &p.Nutrition.NetUnit, &p.Nutrition.Kcal, &p.Nutrition.Score)
+		&p.Nutrition.Net, &p.Nutrition.NetUnit, &p.Nutrition.Kcal, &p.Nutrition.Score, &p.Nutrition.Nova, &p.Nutrition.Green,
+		&p.Location, &p.Min, &lots)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, errNotFound
+	}
+	if err == nil {
+		err = json.Unmarshal(lots, &p.Lots)
 	}
 	if hash != "" {
 		// Le hash change avec le contenu : l'URL peut être mise en cache sans limite.
@@ -200,7 +236,7 @@ func (s *Store) Movements(ctx context.Context, id int64, limit int) ([]Movement,
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, delta, quantity, unit, correction, created_at FROM movements WHERE product_id = ? ORDER BY id DESC LIMIT ?", id, limit)
+		"SELECT id, delta, quantity, unit, correction, wasted, created_at FROM movements WHERE product_id = ? ORDER BY id DESC LIMIT ?", id, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +244,7 @@ func (s *Store) Movements(ctx context.Context, id int64, limit int) ([]Movement,
 	list := []Movement{}
 	for rows.Next() {
 		var m Movement
-		if err := rows.Scan(&m.ID, &m.Delta, &m.Quantity, &m.Unit, &m.Correction, &m.At); err != nil {
+		if err := rows.Scan(&m.ID, &m.Delta, &m.Quantity, &m.Unit, &m.Correction, &m.Wasted, &m.At); err != nil {
 			return nil, err
 		}
 		list = append(list, m)
@@ -217,14 +253,21 @@ func (s *Store) Movements(ctx context.Context, id int64, limit int) ([]Movement,
 }
 
 func (s *Store) Create(ctx context.Context, p Product) (Product, error) {
+	if p.Lots.total() > p.Quantity {
+		return Product{}, errTooManyDated
+	}
 	return s.inTx(ctx, func(tx *sql.Tx) (int64, error) {
+		checked := 0
+		if p.Nutrition != (Nutrition{}) {
+			checked = nutritionLevel
+		}
 		now := time.Now().Unix()
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO products (barcode, name, kind, category, unit, quantity, created_at, updated_at,
-				net, net_unit, kcal, nutriscore, nutrition_checked)
-			 VALUES (NULLIF(?, ''), ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
-			p.Barcode, p.Name, p.Kind, p.Category, p.Unit, now, now,
-			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, p.Nutrition != Nutrition{})
+			`INSERT INTO products (barcode, name, kind, category, location, unit, quantity, min_quantity, created_at, updated_at,
+				net, net_unit, kcal, nutriscore, nova, greenscore, nutrition_checked)
+			 VALUES (NULLIF(?, ''), ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.Barcode, p.Name, p.Kind, p.Category, p.Location, p.Unit, p.Min, now, now,
+			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, p.Nutrition.Nova, p.Nutrition.Green, checked)
 		if err != nil {
 			return 0, barcodeErr(err)
 		}
@@ -232,52 +275,74 @@ func (s *Store) Create(ctx context.Context, p Product) (Product, error) {
 		if err != nil {
 			return 0, err
 		}
-		return id, setQuantity(ctx, tx, id, p.Unit, 0, p.Quantity, false)
+		_, err = setStock(ctx, tx, Product{ID: id, Unit: p.Unit}, p.Quantity, p.Lots, Movement{})
+		return id, err
 	})
 }
 
 func (s *Store) Update(ctx context.Context, id int64, patch ProductPatch) (Product, error) {
 	return s.inTx(ctx, func(tx *sql.Tx) (int64, error) {
-		p, err := getProduct(ctx, tx, id)
+		before, err := getProduct(ctx, tx, id)
 		if err != nil {
 			return 0, err
 		}
-		before := p.Quantity
+		p := before
 		patch.apply(&p)
 		_, err = tx.ExecContext(ctx,
 			`UPDATE products SET barcode = NULLIF(?1, ''), name = ?2, kind = ?3, category = ?4, unit = ?5, updated_at = ?6,
-				net = ?7, net_unit = ?8, kcal = ?9, nutriscore = ?10,
-				nutrition_checked = nutrition_checked AND barcode IS NULLIF(?1, '')
-			 WHERE id = ?11`,
+				net = ?7, net_unit = ?8, kcal = ?9, nutriscore = ?10, nova = ?11, greenscore = ?12, location = ?13, min_quantity = ?14,
+				nutrition_checked = CASE WHEN barcode IS NULLIF(?1, '') THEN nutrition_checked ELSE 0 END
+			 WHERE id = ?15`,
 			p.Barcode, p.Name, p.Kind, p.Category, p.Unit, time.Now().Unix(),
-			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, id)
+			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, p.Nutrition.Nova, p.Nutrition.Green,
+			p.Location, p.Min, id)
 		if err != nil {
 			return 0, barcodeErr(err)
 		}
-		return id, setQuantity(ctx, tx, id, p.Unit, before, p.Quantity, true)
+		switch {
+		case patch.Lots != nil:
+			if p.Lots.total() > p.Quantity {
+				return 0, errTooManyDated
+			}
+		case p.Unit != before.Unit && before.Quantity > 0:
+			p.Lots = p.Lots.scale(p.Quantity / before.Quantity)
+		}
+		before.Unit = p.Unit
+		_, err = setStock(ctx, tx, before, p.Quantity, p.Lots.fit(p.Quantity), Movement{Correction: true})
+		return id, err
 	})
 }
 
-// Move ajoute delta au stock (négatif pour une sortie), sans jamais passer sous zéro.
-func (s *Store) Move(ctx context.Context, id int64, delta float64) (Product, error) {
-	return s.inTx(ctx, func(tx *sql.Tx) (int64, error) {
+// Move ajoute au stock, ou en retire si Delta est négatif, sans jamais passer
+// sous zéro. Le mouvement créé est renvoyé pour pouvoir être annulé.
+func (s *Store) Move(ctx context.Context, id int64, m Move) (Product, int64, error) {
+	var movement int64
+	p, err := s.inTx(ctx, func(tx *sql.Tx) (int64, error) {
 		p, err := getProduct(ctx, tx, id)
 		if err != nil {
 			return 0, err
 		}
-		after := round3(p.Quantity + delta)
+		after := round3(p.Quantity + m.Delta)
 		if after < 0 {
 			return 0, errInsufficient
 		}
 		if after > maxQuantity {
 			return 0, errBadQuantity
 		}
-		return id, setQuantity(ctx, tx, id, p.Unit, p.Quantity, after, false)
+		lots := p.Lots
+		if m.Delta < 0 {
+			lots = lots.take(-m.Delta)
+		} else if m.Expires != "" {
+			lots = lots.add(m.Expires, m.Delta)
+		}
+		movement, err = setStock(ctx, tx, p, after, lots, Movement{Wasted: m.Wasted})
+		return id, err
 	})
+	return p, movement, err
 }
 
-// Undo efface le dernier mouvement et rétablit la quantité d'avant : une erreur
-// de manipulation ne doit pas fausser les statistiques de consommation.
+// Undo efface le dernier mouvement et rétablit la quantité et les dates
+// d'avant : une erreur de manipulation ne doit pas fausser les statistiques.
 func (s *Store) Undo(ctx context.Context, id, movement int64) (Product, error) {
 	return s.inTx(ctx, func(tx *sql.Tx) (int64, error) {
 		p, err := getProduct(ctx, tx, id)
@@ -285,21 +350,34 @@ func (s *Store) Undo(ctx context.Context, id, movement int64) (Product, error) {
 			return 0, err
 		}
 		var m Movement
+		var data []byte
 		err = tx.QueryRowContext(ctx,
-			"SELECT id, delta, correction FROM movements WHERE product_id = ? ORDER BY id DESC LIMIT 1", id).
-			Scan(&m.ID, &m.Delta, &m.Correction)
+			"SELECT id, delta, correction, lots FROM movements WHERE product_id = ? ORDER BY id DESC LIMIT 1", id).
+			Scan(&m.ID, &m.Delta, &m.Correction, &data)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (m.ID != movement || m.Correction)) {
 			return 0, errNotLast
 		}
 		if err != nil {
 			return 0, err
 		}
+		var changes Lots
+		if err := json.Unmarshal(data, &changes); err != nil {
+			return 0, err
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM movements WHERE id = ?", m.ID); err != nil {
 			return 0, err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?",
-			round3(p.Quantity-m.Delta), time.Now().Unix(), id)
-		return id, err
+		quantity := round3(p.Quantity - m.Delta)
+		if _, err := tx.ExecContext(ctx, "UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?",
+			quantity, time.Now().Unix(), id); err != nil {
+			return 0, err
+		}
+		// Les dates ont pu être corrigées depuis dans la fiche : add et fit
+		// évitent alors un lot négatif ou plus grand que le stock.
+		for _, c := range changes {
+			p.Lots = p.Lots.add(c.Expires, -c.Quantity)
+		}
+		return id, saveLots(ctx, tx, id, p.Lots.fit(quantity))
 	})
 }
 
@@ -317,8 +395,10 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE products SET deleted = 1, barcode = NULL, updated_at = ? WHERE id = ?", time.Now().Unix(), id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM photos WHERE product_id = ?", id); err != nil {
-		return err
+	for _, table := range []string{"photos", "lots"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE product_id = ?", id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -370,20 +450,31 @@ func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) (int64, error)) (Prod
 	return p, tx.Commit()
 }
 
-// setQuantity enregistre la nouvelle quantité et le mouvement correspondant.
-func setQuantity(ctx context.Context, tx *sql.Tx, id int64, unit string, before, after float64, correction bool) error {
-	delta := round3(after - before)
+// setStock enregistre la quantité et les lots d'un produit, et le mouvement qui
+// y mène, dont kind donne la nature. Il renvoie l'identifiant du mouvement, ou 0
+// si la quantité n'a pas changé.
+func setStock(ctx context.Context, tx *sql.Tx, before Product, quantity float64, lots Lots, kind Movement) (int64, error) {
+	changes := lots.diff(before.Lots)
+	if len(changes) > 0 {
+		if err := saveLots(ctx, tx, before.ID, lots); err != nil {
+			return 0, err
+		}
+	}
+	delta := round3(quantity - before.Quantity)
 	if delta == 0 {
-		return nil
+		return 0, nil
 	}
 	now := time.Now().Unix()
-	if _, err := tx.ExecContext(ctx, "UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?", after, now, id); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, "UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?", quantity, now, before.ID); err != nil {
+		return 0, err
 	}
-	_, err := tx.ExecContext(ctx,
-		"INSERT INTO movements (product_id, delta, quantity, unit, correction, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-		id, delta, after, unit, correction, now)
-	return err
+	res, err := tx.ExecContext(ctx,
+		"INSERT INTO movements (product_id, delta, quantity, unit, correction, wasted, lots, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		before.ID, delta, quantity, before.Unit, kind.Correction, kind.Wasted, changes.encode(), now)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 func (patch ProductPatch) apply(p *Product) {
@@ -399,11 +490,20 @@ func (patch ProductPatch) apply(p *Product) {
 	if patch.Category != nil {
 		p.Category = *patch.Category
 	}
+	if patch.Location != nil {
+		p.Location = *patch.Location
+	}
 	if patch.Unit != nil {
 		p.Unit = *patch.Unit
 	}
 	if patch.Quantity != nil {
 		p.Quantity = *patch.Quantity
+	}
+	if patch.Min != nil {
+		p.Min = *patch.Min
+	}
+	if patch.Lots != nil {
+		p.Lots = *patch.Lots
 	}
 	if patch.Nutrition != nil {
 		p.Nutrition = *patch.Nutrition

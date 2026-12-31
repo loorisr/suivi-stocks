@@ -1,6 +1,6 @@
 // Écran Statistiques. Les quantités arrivent cumulées par unité de base
 // ('' pour des unités, 'kg', 'L', 'kcal') : on n'additionne jamais des kilos et des litres.
-import { $, number, plural, withUnit } from './format.js';
+import { $, el, number, plural, withUnit } from './format.js';
 
 const UNITS = { '': 'Unités', kg: 'Kilos', L: 'Litres', kcal: 'Calories' };
 const short = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
@@ -17,13 +17,6 @@ let last; // derniers paramètres reçus, pour redessiner au changement de mesur
 const amount = (n, u) => (u ? withUnit(n, u) : plural(n, 'unité'));
 const amounts = (q) => Object.keys(UNITS).filter((u) => q[u]).map((u) => amount(q[u], u)).join(', ');
 const sum = (items, get) => Math.round(items.reduce((total, x) => total + (get(x) ?? 0), 0) * 1000) / 1000;
-
-function el(tag, cls, ...children) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  node.append(...children);
-  return node;
-}
 
 export function renderStats(stats, period, actions) {
   last = [stats, period, actions];
@@ -67,7 +60,7 @@ const categoryName = (s) => s.category || (s.kind === 'boisson' ? 'Boissons sans
 
 // Le choix de la mesure n'apparaît que si plusieurs ont été utilisées.
 function renderUnits({ buckets }) {
-  const used = Object.keys(UNITS).filter((u) => buckets.some((b) => b.in[u] || b.out[u]));
+  const used = Object.keys(UNITS).filter((u) => buckets.some((b) => b.in[u] || b.out[u] || b.wasted[u]));
   if (!used.includes(unit)) unit = used[0] ?? '';
   $('s-unit').hidden = used.length < 2;
   $('s-unit').replaceChildren(...used.map((u) => {
@@ -79,26 +72,39 @@ function renderUnits({ buckets }) {
   }));
 }
 
-function renderOut({ buckets, categories, products, days }, period, actions) {
+function renderOut({ buckets, categories, products, wasted, days }, period, actions) {
   const out = sum(buckets, (b) => b.out[unit]);
   const inn = sum(buckets, (b) => b.in[unit]);
+  const thrown = sum(buckets, (b) => b.wasted[unit]);
   const tile = (label, total) => el('div', 'tile', el('span', '', label), el('b', '', amount(total, unit)),
     // Une moyenne sur moins d'une semaine ne voudrait rien dire.
     el('span', '', days >= 7 ? `${(unit === 'kcal' ? whole : short).format((total / days) * 7)}${unit && ` ${unit}`} par semaine` : ''));
-  $('s-out-tiles').replaceChildren(tile('Sorties', out), tile('Entrées', inn));
+  $('s-out-tiles').replaceChildren(tile('Consommé', out), tile('Entrées', inn));
+  if (thrown) {
+    const share = (thrown / (thrown + out)) * 100;
+    $('s-out-tiles').append(el('div', 'tile wide', el('span', '', 'Jeté'), el('b', '', amount(thrown, unit)),
+      el('span', '', `${share < 1 ? 'moins de 1' : whole.format(share)}\u00a0% des sorties`)));
+  }
 
-  $('s-chart-title').textContent = `Sorties par ${formats[period].title}`;
+  $('s-chart-title').textContent = `Consommé par ${formats[period].title}`;
   columns(buckets, period);
   bars($('s-out-categories'), categories.filter((c) => c.out[unit]).sort((a, b) => b.out[unit] - a.out[unit]).map((c) => ({
     name: categoryName(c), value: c.out[unit], label: withUnit(c.out[unit], unit),
-  })), 'Aucune sortie sur cette période.');
+  })), 'Rien de consommé sur cette période.');
   bars($('s-out-products'), products.filter((p) => p.unit === unit).map((p) => ({
     name: p.name,
     value: p.out,
     label: withUnit(p.out, unit),
     detail: remaining(p),
     onclick: p.stock === null ? null : () => actions.openProduct(p.id),
-  })), 'Aucune sortie sur cette période.');
+  })), 'Rien de consommé sur cette période.');
+
+  const worst = wasted.filter((p) => p.unit === unit);
+  $('s-wasted').hidden = worst.length === 0;
+  bars($('s-wasted-products'), worst.map((p) => ({
+    name: p.name, value: p.out, label: withUnit(p.out, unit),
+    onclick: p.stock === null ? null : () => actions.openProduct(p.id),
+  })), '');
 }
 
 function remaining({ stock, daysLeft }) {
@@ -216,7 +222,8 @@ function columns(buckets, period) {
   const table = $('s-table');
   const row = (tag, ...cells) => el('tr', '', ...cells.map((c, i) => el(i === 0 ? 'th' : tag, '', c)));
   table.replaceChildren(
-    el('thead', '', row('th', 'Date', 'Sorties', 'Entrées')),
-    el('tbody', '', ...buckets.map((b, i) => row('td', prefix + date(b, full), withUnit(values[i], unit), withUnit(b.in[unit] ?? 0, unit))).reverse()),
+    el('thead', '', row('th', 'Date', 'Consommé', 'Jeté', 'Entrées')),
+    el('tbody', '', ...buckets.map((b, i) => row('td', prefix + date(b, full),
+      ...[b.out, b.wasted, b.in].map((q) => withUnit(q[unit] ?? 0, unit)))).reverse()),
   );
 }

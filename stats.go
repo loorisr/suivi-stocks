@@ -35,8 +35,9 @@ type Stats struct {
 	Stock      []StockStat   `json:"stock"`
 	Buckets    []Bucket      `json:"buckets"`
 	Categories []CategoryOut `json:"categories"`
-	Products   []ProductOut  `json:"products"`
-	Days       float64       `json:"days"` // durée réellement observée, pour les moyennes
+	Products   []ProductOut  `json:"products"` // les plus consommés
+	Wasted     []ProductOut  `json:"wasted"`   // les plus jetés
+	Days       float64       `json:"days"`     // durée réellement observée, pour les moyennes
 }
 
 // StockStat décrit le contenu actuel d'une catégorie.
@@ -52,11 +53,12 @@ type StockStat struct {
 	NoKcal   int     `json:"noKcal"`   // et dont les calories sont inconnues
 }
 
-// Bucket cumule les entrées et sorties d'un jour, d'une semaine ou d'un mois.
+// Bucket cumule les mouvements d'un jour, d'une semaine ou d'un mois.
 type Bucket struct {
-	Start string  `json:"start"` // AAAA-MM-JJ
-	In    amounts `json:"in"`
-	Out   amounts `json:"out"`
+	Start  string  `json:"start"` // AAAA-MM-JJ
+	In     amounts `json:"in"`
+	Out    amounts `json:"out"`    // consommé
+	Wasted amounts `json:"wasted"` // jeté : n'est pas dans Out
 }
 
 type CategoryOut struct {
@@ -171,9 +173,9 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 		return nil, err
 	}
 
-	res := &Stats{Stock: []StockStat{}, Categories: []CategoryOut{}, Products: []ProductOut{}}
+	res := &Stats{Stock: []StockStat{}, Categories: []CategoryOut{}}
 	for _, t := range starts {
-		res.Buckets = append(res.Buckets, Bucket{Start: t.Format(time.DateOnly), In: amounts{}, Out: amounts{}})
+		res.Buckets = append(res.Buckets, Bucket{Start: t.Format(time.DateOnly), In: amounts{}, Out: amounts{}, Wasted: amounts{}})
 	}
 	for _, st := range stock {
 		res.Stock = append(res.Stock, *st)
@@ -184,9 +186,10 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 
 	byCategory := map[category]amounts{}
 	byProduct := map[int64]amounts{}
+	wasted := map[int64]amounts{}
 
 	rows, err = s.db.QueryContext(ctx,
-		"SELECT product_id, delta, unit, created_at FROM movements WHERE NOT correction AND created_at >= ?", starts[0].Unix())
+		"SELECT product_id, delta, unit, wasted, created_at FROM movements WHERE NOT correction AND created_at >= ?", starts[0].Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +198,8 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 		var id, at int64
 		var delta float64
 		var unit string
-		if err := rows.Scan(&id, &delta, &unit, &at); err != nil {
+		var thrown bool
+		if err := rows.Scan(&id, &delta, &unit, &thrown, &at); err != nil {
 			return nil, err
 		}
 		i, found := slices.BinarySearchFunc(starts, time.Unix(at, 0), time.Time.Compare)
@@ -205,6 +209,14 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 		p := products[id]
 		if delta > 0 {
 			res.Buckets[i].In.addProduct(delta, unit, p.nutrition)
+			continue
+		}
+		if thrown {
+			res.Buckets[i].Wasted.addProduct(-delta, unit, p.nutrition)
+			if wasted[id] == nil {
+				wasted[id] = amounts{}
+			}
+			wasted[id].addProduct(-delta, unit, p.nutrition)
 			continue
 		}
 		res.Buckets[i].Out.addProduct(-delta, unit, p.nutrition)
@@ -236,34 +248,38 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 		}
 		return now.Sub(t).Hours() / 24
 	}
-	for id, outs := range byProduct {
-		p := products[id]
-		stock := amounts{}
-		stock.addProduct(p.quantity, p.unit, p.nutrition)
-		for base, out := range outs {
-			if out == 0 { // de l'eau n'a pas sa place parmi les calories
-				continue
-			}
-			po := ProductOut{ID: id, Name: p.name, Unit: base, Out: out}
-			if left, ok := stock[base]; ok && !p.deleted {
-				po.Stock = &left
-				if days := observed(p.created); days >= minDaysObserved {
-					daysLeft := left / (out / days)
-					po.DaysLeft = &daysLeft
+	// rank donne les dix premiers produits de chaque unité.
+	rank := func(byProduct map[int64]amounts) []ProductOut {
+		list := []ProductOut{}
+		for id, outs := range byProduct {
+			p := products[id]
+			stock := amounts{}
+			stock.addProduct(p.quantity, p.unit, p.nutrition)
+			for base, out := range outs {
+				if out == 0 { // de l'eau n'a pas sa place parmi les calories
+					continue
 				}
+				po := ProductOut{ID: id, Name: p.name, Unit: base, Out: out}
+				if left, ok := stock[base]; ok && !p.deleted {
+					po.Stock = &left
+					if days := observed(p.created); days >= minDaysObserved {
+						daysLeft := left / (out / days)
+						po.DaysLeft = &daysLeft
+					}
+				}
+				list = append(list, po)
 			}
-			res.Products = append(res.Products, po)
 		}
+		slices.SortFunc(list, func(a, b ProductOut) int {
+			return cmp.Or(cmp.Compare(b.Out, a.Out), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+		})
+		seen := map[string]int{}
+		return slices.DeleteFunc(list, func(p ProductOut) bool {
+			seen[p.Unit]++
+			return seen[p.Unit] > topProducts
+		})
 	}
-	slices.SortFunc(res.Products, func(a, b ProductOut) int {
-		return cmp.Or(cmp.Compare(b.Out, a.Out), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
-	})
-	// Les dix premiers de chaque unité.
-	seen := map[string]int{}
-	res.Products = slices.DeleteFunc(res.Products, func(p ProductOut) bool {
-		seen[p.Unit]++
-		return seen[p.Unit] > topProducts
-	})
+	res.Products, res.Wasted = rank(byProduct), rank(wasted)
 
 	var first *int64
 	if err := s.db.QueryRowContext(ctx, "SELECT MIN(created_at) FROM movements").Scan(&first); err != nil {

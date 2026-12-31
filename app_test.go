@@ -111,7 +111,7 @@ func TestConcurrentMovements(t *testing.T) {
 	p := a.create(obj{"name": "Eau"})
 	var wg sync.WaitGroup
 	for range 20 {
-		wg.Go(func() { a.api.store.Move(context.Background(), p.ID, 1) })
+		wg.Go(func() { a.api.store.Move(context.Background(), p.ID, Move{Delta: 1}) })
 	}
 	wg.Wait()
 	var list []Product
@@ -153,6 +153,14 @@ func TestValidation(t *testing.T) {
 		{"name": "x", "nutrition": obj{"net": 400}},
 		{"name": "x", "nutrition": obj{"kcal": 901}},
 		{"name": "x", "nutrition": obj{"score": "f"}},
+		{"name": "x", "nutrition": obj{"nova": 5}},
+		{"name": "x", "nutrition": obj{"green": "g"}},
+		{"name": "x", "minQuantity": -1},
+		{"name": "x", "location": strings.Repeat("é", 61)},
+		{"name": "x", "quantity": 1, "lots": []obj{{"expires": "2026-02-30", "quantity": 1}}},
+		{"name": "x", "quantity": 1, "lots": []obj{{"expires": "0026-02-03", "quantity": 1}}},
+		{"name": "x", "quantity": 1, "lots": []obj{{"expires": "2026-02-03", "quantity": 0}}},
+		{"name": "x", "quantity": 1, "lots": []obj{{"expires": "2026-02-03", "quantity": 2}}},
 	} {
 		a.call("POST", "/api/products", body, 400, nil)
 	}
@@ -285,6 +293,10 @@ func TestStats(t *testing.T) {
 	add(water, 2, -4, "", false)
 	add(water, 2, -100, "", true)   // correction : ignorée
 	add(water, 40, -100, "", false) // hors période
+	add(pasta, 1, -250, "g", false)
+	if _, err := db.Exec("UPDATE movements SET wasted = 1 WHERE delta = -250"); err != nil {
+		t.Fatal(err)
+	}
 	a.call("DELETE", fmt.Sprintf("/api/products/%d", rice.ID), nil, 200, nil)
 
 	s, err := a.api.store.Stats(ctx, starts, now)
@@ -296,6 +308,12 @@ func TestStats(t *testing.T) {
 	}
 	if got := s.Buckets[28].Out["kg"]; got != 1.5 { // 500 g + 1 kg
 		t.Errorf("sorties de la veille : %v kg", got)
+	}
+	if got := s.Buckets[28].Wasted["kg"]; got != 0.25 { // jeté : à part
+		t.Errorf("jeté la veille : %v kg", got)
+	}
+	if len(s.Wasted) != 1 || s.Wasted[0].Name != "Pâtes" || s.Wasted[0].Out != 0.25 {
+		t.Errorf("produits jetés : %+v", s.Wasted)
 	}
 	if got := s.Buckets[29].In["kg"]; got != 3 {
 		t.Errorf("entrées du jour : %v kg", got)

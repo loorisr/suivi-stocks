@@ -47,12 +47,9 @@ type offProduct struct {
 	NetQuantity  any      `json:"product_quantity"`
 	QuantityUnit string   `json:"product_quantity_unit"`
 	Score        string   `json:"nutriscore_grade"`
+	Nova         any      `json:"nova_group"`
+	Green        string   `json:"ecoscore_grade"` // ancien nom du Green-Score
 	Nutriments   any      `json:"nutriments"`
-}
-
-func (p *offProduct) nutrition() Nutrition {
-	nutriments, _ := p.Nutriments.(map[string]any)
-	return offNutrition(p.NetQuantity, p.QuantityUnit, p.Score, nutriments)
 }
 
 // fetch renvoie nil, nil si le code est inconnu.
@@ -83,7 +80,7 @@ func (l *Lookup) fetch(ctx context.Context, code, fields string) (*offProduct, e
 }
 
 // Sans quantity, Open Food Facts omet product_quantity dès que nutriments est demandé.
-const nutritionFields = "quantity,product_quantity,product_quantity_unit,nutriscore_grade,nutriments"
+const nutritionFields = "quantity,product_quantity,product_quantity_unit,nutriscore_grade,nova_group,ecoscore_grade,nutriments"
 
 // Nutrition renvoie des valeurs vides si le code est inconnu.
 func (l *Lookup) Nutrition(ctx context.Context, code string) (Nutrition, error) {

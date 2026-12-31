@@ -2,7 +2,7 @@
 const SHELL = 'shell-__VERSION__';
 const DATA = 'data';
 const FILES = [
-  '/', '/style.css', '/app.js', '/format.js', '/scanner.js', '/stats.js', '/manifest.webmanifest',
+  '/', '/style.css', '/app.js', '/format.js', '/scanner.js', '/shopping.js', '/stats.js', '/manifest.webmanifest',
   '/icons/icon.svg', '/icons/icon-192.png',
   '/vendor/zxing/reader.js', '/vendor/zxing/zxing_reader.wasm',
 ];

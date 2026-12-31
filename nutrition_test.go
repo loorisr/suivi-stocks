@@ -16,17 +16,17 @@ import (
 
 func TestOffNutrition(t *testing.T) {
 	for _, c := range []struct{ product, want string }{
-		{`{"product_quantity":400,"product_quantity_unit":"g","nutriscore_grade":"e","nutriments":{"energy-kcal_100g":539,"energy_100g":2252}}`,
-			`{"net":400,"netUnit":"g","kcal":539,"score":"e"}`},
-		{`{"product_quantity":"1500","product_quantity_unit":"ml","nutriscore_grade":"a","nutriments":{}}`,
-			`{"net":1.5,"netUnit":"L","kcal":null,"score":"a"}`},
-		{`{"product_quantity":330,"product_quantity_unit":"ml","nutriscore_grade":"unknown","nutriments":{"energy_100g":"180"}}`,
-			`{"net":33,"netUnit":"cl","kcal":43,"score":""}`}, // kJ convertis
-		{`{"product_quantity":1000,"nutriscore_grade":"not-applicable","nutriments":{"energy-kcal_100g":0}}`,
-			`{"net":0,"netUnit":"","kcal":0,"score":""}`},
-		{`{"product_quantity":0,"product_quantity_unit":"g","nutriments":{"energy-kcal_100g":5390}}`,
-			`{"net":0,"netUnit":"","kcal":null,"score":""}`}, // valeur absurde
-		{`{"nutriments":[]}`, `{"net":0,"netUnit":"","kcal":null,"score":""}`},
+		{`{"product_quantity":400,"product_quantity_unit":"g","nutriscore_grade":"e","nova_group":4,"ecoscore_grade":"f","nutriments":{"energy-kcal_100g":539,"energy_100g":2252}}`,
+			`{"net":400,"netUnit":"g","kcal":539,"score":"e","nova":4,"green":"f"}`},
+		{`{"product_quantity":"1500","product_quantity_unit":"ml","nutriscore_grade":"a","nova_group":"1","ecoscore_grade":"a-plus","nutriments":{}}`,
+			`{"net":1.5,"netUnit":"L","kcal":null,"score":"a","nova":1,"green":"a-plus"}`},
+		{`{"product_quantity":330,"product_quantity_unit":"ml","nutriscore_grade":"unknown","ecoscore_grade":"unknown","nutriments":{"energy_100g":"180"}}`,
+			`{"net":33,"netUnit":"cl","kcal":43,"score":"","nova":0,"green":""}`}, // kJ convertis
+		{`{"product_quantity":1000,"nutriscore_grade":"not-applicable","ecoscore_grade":"not-applicable","nutriments":{"energy-kcal_100g":0}}`,
+			`{"net":0,"netUnit":"","kcal":0,"score":"","nova":0,"green":""}`},
+		{`{"product_quantity":0,"product_quantity_unit":"g","nova_group":7,"nutriments":{"energy-kcal_100g":5390}}`,
+			`{"net":0,"netUnit":"","kcal":null,"score":"","nova":0,"green":""}`}, // valeurs absurdes
+		{`{"nutriments":[]}`, `{"net":0,"netUnit":"","kcal":null,"score":"","nova":0,"green":""}`},
 	} {
 		var p offProduct
 		if err := json.Unmarshal([]byte(c.product), &p); err != nil {
@@ -75,7 +75,7 @@ func TestFillNutrition(t *testing.T) {
 	requests := 0
 	a.api.lookup.client.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
 		requests++
-		status, body := 200, `{"status":1,"product":{"product_quantity":400,"product_quantity_unit":"g","nutriscore_grade":"e","nutriments":{"energy-kcal_100g":539}}}`
+		status, body := 200, `{"status":1,"product":{"product_quantity":400,"product_quantity_unit":"g","nutriscore_grade":"e","nova_group":4,"ecoscore_grade":"f","nutriments":{"energy-kcal_100g":539}}}`
 		switch {
 		case strings.Contains(r.URL.Path, "3000000000007"):
 			status = 503
@@ -113,7 +113,7 @@ func TestFillNutrition(t *testing.T) {
 	a.create(obj{"name": "Sans code"})
 	a.create(obj{"name": "Déjà rempli", "barcode": "3000000000021", "nutrition": obj{"score": "A"}})
 	fill(3)
-	if got := get(old.ID); got != `{"net":400,"netUnit":"g","kcal":539,"score":"e"}` {
+	if got := get(old.ID); got != `{"net":400,"netUnit":"g","kcal":539,"score":"e","nova":4,"green":"f"}` {
 		t.Errorf("nutrition %s", got)
 	}
 	fill(1) // seulement celui en panne
@@ -123,13 +123,21 @@ func TestFillNutrition(t *testing.T) {
 	path := fmt.Sprintf("/api/products/%d", old.ID)
 	a.call("PATCH", path, obj{"barcode": "3017620422003", "nutrition": obj{"kcal": 500}}, 200, nil)
 	fill(0)
-	if got := get(old.ID); got != `{"net":0,"netUnit":"","kcal":500,"score":""}` {
+	if got := get(old.ID); got != `{"net":0,"netUnit":"","kcal":500,"score":"","nova":0,"green":""}` {
+		t.Errorf("nutrition %s", got)
+	}
+	// Un article cherché avant NOVA et le Green-Score ne reçoit que ces deux-là.
+	if _, err := a.api.store.db.Exec("UPDATE products SET nutrition_checked = 1 WHERE id = ?", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	fill(1)
+	if got := get(old.ID); got != `{"net":0,"netUnit":"","kcal":500,"score":"","nova":4,"green":"f"}` {
 		t.Errorf("nutrition %s", got)
 	}
 	// Nouveau code-barres : ce qui manque est cherché, le reste est gardé.
 	a.call("PATCH", path, obj{"barcode": "3017620422010"}, 200, nil)
 	fill(1)
-	if got := get(old.ID); got != `{"net":400,"netUnit":"g","kcal":500,"score":"e"}` {
+	if got := get(old.ID); got != `{"net":400,"netUnit":"g","kcal":500,"score":"e","nova":4,"green":"f"}` {
 		t.Errorf("nutrition %s", got)
 	}
 }

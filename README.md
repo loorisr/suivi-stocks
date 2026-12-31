@@ -2,11 +2,15 @@
 
 Application pour suivre la nourriture et les boissons que l'on a chez soi, depuis un téléphone.
 
-- **Entrées et sorties** en scannant le code-barres, ou à la main avec les boutons − et + de la liste.
-- **Fiche produit** : nom, photo, quantité (unités, kg, g, L, cl), type, catégorie, code-barres.
+- **Entrées et sorties** en scannant le code-barres, ou à la main avec les boutons − et + de la liste. Un mouvement s'annule d'une touche.
+- **Scan en rafale** : +1 ou −1 à chaque code lu, sans ouvrir la fiche.
+- **Liste de courses** : les produits passés sous leur stock minimum, à cocher ou à partager, même sans réseau.
+- **Dates de péremption** par lot, et filtre « À consommer vite » (7 jours).
+- **Gaspillage** : ce qui est jeté est compté à part de ce qui est consommé.
+- **Fiche produit** : nom, photo, quantité (unités, kg, g, L, cl), type, catégorie, emplacement, code-barres.
 - **Préremplissage** du nom, de la catégorie, de la photo et de la nutrition d'un article inconnu grâce à [Open Food Facts](https://fr.openfoodfacts.org).
-- **Nutrition** : contenu d'une unité, kcal et Nutri-Score de chaque article, repris d'Open Food Facts ou saisis à la main.
-- **Statistiques** : contenu par catégorie, poids total et calories, produits épuisés, consommation par jour, semaine ou mois, produits les plus consommés et durée de stock restante.
+- **Nutrition et environnement** : contenu d'une unité, kcal, Nutri-Score, groupe NOVA et Green-Score de chaque article, repris d'Open Food Facts ou saisis à la main.
+- **Statistiques** : contenu par catégorie, poids total et calories, produits épuisés, consommation par jour, semaine ou mois, produits les plus consommés ou jetés et durée de stock restante.
 - **PWA** installable sur Android et iPhone. Hors ligne, les dernières quantités restent consultables.
 
 Un seul binaire en pur Go (sans CGO, SQLite compris) dans une image `scratch` d'environ 6 Mo, pour amd64, arm64 et arm/v7.
@@ -41,7 +45,7 @@ Les navigateurs n'autorisent **la caméra et l'installation de la PWA qu'en HTTP
 
 ### Accès
 
-L'application **n'a pas de mot de passe** : toute personne qui peut l'ouvrir peut modifier les stocks. Gardez-la sur le réseau local ou derrière un VPN, ou ajoutez une authentification dans le reverse proxy.
+L'application **n'a pas de mot de passe** : toute personne qui peut l'ouvrir peut modifier les stocks et télécharger la base. Gardez-la sur le réseau local ou derrière un VPN, ou ajoutez une authentification dans le reverse proxy.
 
 ### Réglages
 
@@ -55,30 +59,47 @@ L'application **n'a pas de mot de passe** : toute personne qui peut l'ouvrir peu
 
 ### Sauvegarder
 
-Tout, photos comprises, est dans un seul fichier :
+En bas de l'écran Stats, « Base complète » télécharge tout, photos comprises, dans un seul fichier, sans arrêter l'application. Pour une sauvegarde automatique :
+
+```sh
+curl -fsS -o stocks.db http://localhost:8080/api/backup
+```
+
+« Liste en CSV » exporte les produits pour un tableur ; elle ne permet pas de restaurer.
+
+Pour restaurer, ce qui remplace les données actuelles :
 
 ```sh
 docker compose stop app
-docker compose cp app:/data/stocks.db .
+docker compose cp stocks.db app:/data/stocks.db
+# sans quoi la base reste en lecture seule
+docker run --rm --volumes-from "$(docker compose ps -aq app)" alpine chown 65532:65532 /data/stocks.db
 docker compose start app
 ```
 
 Le conteneur tourne avec l'utilisateur 65532. Si vous remplacez le volume par un dossier, donnez-lui les droits : `chown 65532:65532 dossier`.
 
+## Courses et péremption
+
+- Un produit entre dans la liste de courses quand il passe **en dessous** de son stock minimum. Sans stock minimum, il n'y figure jamais. Les cases cochées restent sur le téléphone.
+- La date se donne à l'entrée, ou plus tard dans « Modifier la fiche ». Un même produit peut avoir plusieurs dates, et une partie sans date.
+- Une sortie prend d'abord la date la plus proche, puis ce qui n'a pas de date.
+- En rafale, les articles entrent sans date. Ceux comptés en kg, g, L ou cl ouvrent toujours la fiche, pour indiquer combien.
+
 ## Ce que comptent les statistiques
 
-- Une sortie est une consommation. Kilos et grammes s'additionnent, litres et centilitres aussi, mais jamais des kilos avec des litres ou des unités.
+- Une sortie est une consommation, sauf avec « Jeter » : elle est alors comptée à part. Kilos et grammes s'additionnent, litres et centilitres aussi, mais jamais des kilos avec des litres ou des unités.
 - Un article compté à l'unité figure aussi dans les kilos ou les litres si sa fiche indique son contenu, et dans les calories si elle indique aussi ses kcal. Les articles à qui il manque ces valeurs sont signalés à côté des totaux.
 - Une sortie passée est convertie avec les valeurs actuelles de la fiche.
 - Une quantité corrigée dans la fiche est un ajustement d'inventaire : ni entrée, ni sortie.
-- Pour rattraper une erreur, utilisez « Annuler » dans les derniers mouvements du produit : l'erreur disparaît aussi des statistiques.
+- Pour rattraper une erreur, utilisez « Annuler » juste après, ou dans les derniers mouvements du produit : l'erreur disparaît aussi des statistiques.
 - La consommation d'un produit supprimé reste comptée.
 
-## Nutri-Score
+## Nutri-Score, NOVA et Green-Score
 
-La lettre vient d'Open Food Facts ou de l'emballage : l'application ne la calcule pas, car il faudrait connaître les sucres, le sel, les graisses saturées, les fibres, les protéines et la part de fruits et légumes de chaque article.
+Ils viennent d'Open Food Facts ou de l'emballage, et manquent pour certains articles. L'application ne calcule pas le Nutri-Score, car il faudrait connaître les sucres, le sel, les graisses saturées, les fibres, les protéines et la part de fruits et légumes de chaque article.
 
-Les articles enregistrés avec un code-barres mais jamais cherchés sont complétés en arrière-plan, un toutes les dix secondes, sans toucher aux valeurs saisies à la main. Rien n'est envoyé avec `OPENFOODFACTS=off`.
+Les articles enregistrés avec un code-barres mais jamais cherchés sont complétés en arrière-plan, un toutes les dix secondes, sans toucher aux valeurs saisies à la main. Ceux déjà cherchés avant l'ajout de NOVA et du Green-Score ne reçoivent que ces deux valeurs. Rien n'est envoyé avec `OPENFOODFACTS=off`.
 
 ## Développer
 
