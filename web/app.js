@@ -10,7 +10,6 @@ const CATEGORIES = {
     'Petit-déjeuner', 'Plats préparés', 'Sauces & condiments', 'Surgelés', 'Viandes & poissons'],
   boisson: ['Bières', 'Café & thé', 'Eaux', 'Jus', 'Sodas', 'Spiritueux', 'Vins'],
 };
-const PLACES = ['Cave', 'Congélateur', 'Frigo', 'Placard'];
 const NOVA = ['', 'peu ou pas transformé', 'ingrédient culinaire', 'transformé', 'ultra-transformé'];
 
 const dateTime = new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -18,7 +17,8 @@ const dateTime = new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-di
 const products = new Map();
 let loaded = false;
 let filter = 'all';
-let place = ''; // emplacement choisi, vide pour tous
+const places = new Map(); // emplacements : identifiant → nom
+let place = 0; // emplacement affiché, 0 pour tous
 
 /* ---------- Outils ---------- */
 
@@ -64,8 +64,39 @@ function setImage(img, src) {
 const nutrition = (p) => ({ net: 0, netUnit: '', kcal: null, score: '', nova: 0, green: '', ...p.nutrition });
 const lotsOf = (p) => p.lots ?? [];
 
-// Jours restants avant la première date de péremption ; Infinity sans date.
-const daysLeft = (p) => (lotsOf(p).length ? daysUntil(p.lots[0].expires) : Infinity);
+/* Emplacements : 0 signifie « sans emplacement » */
+
+const placeName = (id) => (id ? places.get(id) ?? 'emplacement supprimé' : 'sans emplacement');
+const sum = (lots) => round3(lots.reduce((total, lot) => total + lot.quantity, 0));
+const stockAt = (p, id) => sum(lotsOf(p).filter((lot) => lot.place === id));
+// Où il y en a ; un produit épuisé garde son dernier emplacement.
+const placesOf = (p) => (lotsOf(p).length ? [...new Set(p.lots.map((lot) => lot.place))] : [p.placeId ?? 0]);
+
+// Remplit une liste déroulante d'emplacements. options reçoit les noms à jour à
+// chaque fois, car la liste peut être modifiée pendant que le panneau est ouvert.
+function fillPlaces(select, value, options = allPlaces) {
+  select.refill = (wanted) => {
+    select.replaceChildren(...options().map(([id, name]) => new Option(name, id)));
+    select.value = String(wanted);
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+  };
+  select.refill(value);
+}
+const sortedPlaces = () => [...places].sort((a, b) => byName.compare(a[1], b[1]));
+const allPlaces = () => [[0, 'Sans emplacement'], ...sortedPlaces()];
+// Avec la quantité présente à chaque endroit.
+const withStock = (p, list) => list.map(([id, name]) => {
+  const n = stockAt(p, id);
+  return [id, n ? `${name} (${withUnit(n, p.unit)})` : name];
+});
+const stockedPlaces = (p) => withStock(p, allPlaces().filter(([id]) => placesOf(p).includes(id)));
+
+// Jours restants avant la première date de péremption, là où l'on regarde ;
+// Infinity sans date.
+function daysLeft(p, where = 0) {
+  const first = lotsOf(p).find((lot) => lot.expires && (!where || lot.place === where));
+  return first ? daysUntil(first.expires) : Infinity;
+}
 const expiryClass = (days) => (days < 0 ? 'late' : days <= SOON ? 'soon' : '');
 
 let toastTimer;
@@ -123,18 +154,29 @@ function makeRow(id) {
   for (const [cls, delta] of [['.minus', -1], ['.plus', 1]]) {
     row.querySelector(cls).onclick = () => {
       const p = products.get(id);
-      // ±1 n'a pas de sens pour des grammes ou des litres : on demande combien.
-      if (p.unit) openProduct(p, delta > 0 ? 'in' : 'out');
-      else move(p, delta).then(announce).catch((err) => toast(err.message, true));
+      if (mustAsk(p, delta, place)) openProduct(p, delta > 0 ? 'in' : 'out');
+      else move(p, delta, place ? { place } : {}).then(announce).catch((err) => toast(err.message, true));
     };
   }
   return row;
 }
 
+// ±1 n'a pas de sens pour des grammes ou des litres : on demande combien. Et on
+// ne devine pas d'où sort un produit rangé à plusieurs endroits.
+const mustAsk = (p, delta, where = 0) => p.unit || (delta < 0 && !where && placesOf(p).length > 1);
+
+// « Frigo », ou « Cave 3, Frigo 2 » s'il y en a à plusieurs endroits.
+function whereabouts(p) {
+  const ids = placesOf(p);
+  if (ids.length === 1) return ids[0] ? placeName(ids[0]) : '';
+  return ids.map((id) => `${placeName(id)}\u00a0${number.format(stockAt(p, id))}`).sort(byName.compare).join(', ');
+}
+
 function fillRow(row, p) {
-  row.classList.toggle('none', p.quantity === 0);
+  const quantity = place ? stockAt(p, place) : p.quantity;
+  row.classList.toggle('none', quantity === 0);
   row.querySelector('.name').textContent = p.name;
-  row.querySelector('.category').textContent = [p.category, p.location].filter(Boolean).join(' · ');
+  row.querySelector('.category').textContent = [p.category, whereabouts(p)].filter(Boolean).join(' · ');
   const { score } = nutrition(p);
   const badge = row.querySelector('.badge');
   badge.hidden = !score;
@@ -142,16 +184,16 @@ function fillRow(row, p) {
   badge.textContent = score.toUpperCase();
   badge.role = 'img';
   badge.ariaLabel = `Nutri-Score ${score.toUpperCase()}`;
-  const days = daysLeft(p);
+  const days = daysLeft(p, place);
   const expiry = row.querySelector('.expiry');
   expiry.hidden = days > SOON;
   expiry.className = `expiry ${expiryClass(days)}`;
   expiry.textContent = days < 0 ? 'Périmé' : days === 0 ? 'Aujourd’hui' : days === 1 ? 'Demain' : plural(days, 'jour');
   row.querySelector('use').setAttribute('href', `#i-${p.kind}`);
   setImage(row.querySelector('img'), p.photo);
-  row.querySelector('.qty b').textContent = number.format(p.quantity);
-  row.querySelector('.qty small').textContent = p.quantity === 0 ? 'épuisé' : p.unit;
-  row.querySelector('.minus').disabled = p.quantity === 0;
+  row.querySelector('.qty b').textContent = number.format(quantity);
+  row.querySelector('.qty small').textContent = quantity === 0 ? 'épuisé' : p.unit;
+  row.querySelector('.minus').disabled = quantity === 0;
   row.querySelector('.minus').ariaLabel = `Sortir ${p.name}`;
   row.querySelector('.plus').ariaLabel = `Entrer ${p.name}`;
 }
@@ -160,16 +202,17 @@ function render() {
   const all = [...products.values()];
   renderShopping(all, loaded);
   renderPlaces(all);
+  const left = (p) => daysLeft(p, place);
   const soon = all.filter((p) => daysLeft(p) <= SOON).length;
   $('soon-count').textContent = soon;
   $('soon-count').hidden = soon === 0;
 
   const words = fold($('search').value).split(/\s+/).filter(Boolean);
-  const kept = { all: () => true, soon: (p) => daysLeft(p) <= SOON, empty: (p) => p.quantity === 0 }[filter] ?? ((p) => p.kind === filter);
+  const kept = { all: () => true, soon: (p) => left(p) <= SOON, empty: (p) => p.quantity === 0 }[filter] ?? ((p) => p.kind === filter);
   const visible = all
-    .filter((p) => kept(p) && (!place || p.location === place))
-    .filter((p) => { const text = fold(`${p.name} ${p.category} ${p.location ?? ''} ${p.barcode}`); return words.every((w) => text.includes(w)); })
-    .sort((a, b) => (filter === 'soon' && daysLeft(a) - daysLeft(b)) || byName.compare(a.name, b.name) || a.id - b.id);
+    .filter((p) => kept(p) && (!place || placesOf(p).includes(place)))
+    .filter((p) => { const text = fold(`${p.name} ${p.category} ${whereabouts(p)} ${p.barcode}`); return words.every((w) => text.includes(w)); })
+    .sort((a, b) => (filter === 'soon' && left(a) - left(b)) || byName.compare(a.name, b.name) || a.id - b.id);
 
   const nodes = visible.map((p) => {
     if (!rows.has(p.id)) rows.set(p.id, makeRow(p.id));
@@ -199,22 +242,25 @@ function render() {
 
 // Les emplacements utilisés ; « Partout » les réunit.
 function renderPlaces(all) {
-  const names = [...new Set(all.map((p) => p.location).filter(Boolean))].sort(byName.compare);
-  if (!names.includes(place)) place = '';
+  const used = new Set(all.flatMap(placesOf));
+  const shown = sortedPlaces().filter(([id]) => used.has(id));
+  if (!used.has(place) || !places.has(place)) place = 0;
   const box = $('places');
-  box.hidden = names.length === 0;
-  const wanted = ['', ...names];
   // Ne pas recréer les mêmes boutons : cela ferait perdre le focus.
-  if (wanted.length !== box.children.length || wanted.some((name, i) => name !== box.children[i].dataset.place)) {
-    box.replaceChildren(...wanted.map((name) => {
-      const btn = el('button', '', name || 'Partout');
+  const key = JSON.stringify(shown);
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    for (const b of box.querySelectorAll('[data-place]')) b.remove();
+    const buttons = (shown.length ? [[0, 'Partout'], ...shown] : []).map(([id, name]) => {
+      const btn = el('button', '', name);
       btn.type = 'button';
-      btn.dataset.place = name;
-      btn.onclick = () => { place = name; render(); };
+      btn.dataset.place = id;
+      btn.onclick = () => { place = id; render(); };
       return btn;
-    }));
+    });
+    $('places-edit').before(...buttons);
   }
-  for (const b of box.children) b.ariaPressed = String(b.dataset.place === place);
+  for (const b of box.querySelectorAll('[data-place]')) b.ariaPressed = String(Number(b.dataset.place) === place);
 }
 
 function remember(p) {
@@ -231,7 +277,9 @@ function forget(id) {
 
 async function load() {
   try {
-    const list = await api('GET', '/api/products');
+    const [list, names] = await Promise.all([api('GET', '/api/products'), api('GET', '/api/places')]);
+    places.clear();
+    for (const { id, name } of names) places.set(id, name);
     products.clear();
     for (const p of list) products.set(p.id, p);
     loaded = true;
@@ -250,16 +298,16 @@ function enqueue(request) {
   return sent;
 }
 
-// options : expires (péremption d'une entrée) ou wasted (sortie jetée).
+// options : expires (péremption d'une entrée), wasted (sortie jetée), place.
 function move({ id }, delta, options) {
   return enqueue(async () => {
     const { movement, ...p } = await api('POST', `/api/products/${id}/movements`, { delta, ...options });
-    return { p: remember(p), delta, movement, wasted: options?.wasted };
+    return { p: remember(p), delta, movement, ...options };
   });
 }
 
-function announce({ p, delta, movement, wasted }) {
-  const change = `${delta > 0 ? '+' : '−'}${withUnit(Math.abs(delta), p.unit)}${wasted ? ' (jeté)' : ''}`;
+function announce({ p, delta, movement, wasted, place: where = delta > 0 ? p.placeId : undefined }) {
+  const change = `${delta > 0 ? '+' : '−'}${withUnit(Math.abs(delta), p.unit)}${wasted ? ' (jeté)' : ''}${where && placesOf(p).length > 1 ? ` (${placeName(where)})` : ''}`;
   toast(`${p.name} : ${change}, ${withUnit(p.quantity, p.unit)} en stock`, false, () => undo(p.id, movement));
 }
 
@@ -319,14 +367,14 @@ async function loadStats() {
 
 function openCategory(kind, category) {
   $('search').value = category;
-  place = '';
+  place = 0;
   setFilter(kind);
   location.hash = '#stocks';
 }
 
 function openEmpty() {
   $('search').value = '';
-  place = '';
+  place = 0;
   setFilter('empty');
   location.hash = '#stocks';
 }
@@ -378,7 +426,7 @@ function fillProduct() {
   const { net, netUnit, kcal, score, nova, green } = nutrition(p);
   const perUnit = !p.unit && net > 0;
   $('p-facts').textContent = [
-    p.location,
+    p.quantity === 0 && whereabouts(p),
     perUnit && `${withUnit(net, netUnit)} l’unité`,
     kcal !== null && `${withUnit(kcal, 'kcal')} pour 100\u00a0${/^(L|cl)$/.test(p.unit || netUnit) ? 'ml' : 'g'}`,
   ].filter(Boolean).join(' · ');
@@ -402,14 +450,17 @@ function fillProduct() {
   }
 
   const lots = lotsOf(p);
-  const undated = round3(p.quantity - lots.reduce((sum, lot) => sum + lot.quantity, 0));
-  $('p-dates').hidden = lots.length === 0;
+  $('p-stock').hidden = lots.length === 0;
   $('p-lots').replaceChildren(...lots.map((lot) => {
-    const days = daysUntil(lot.expires);
-    return el('li', '', el('b', '', withUnit(lot.quantity, p.unit)), el('span', '', formatDay(lot.expires)),
-      el('span', `when ${expiryClass(days)}`, relativeDay(days)));
+    const li = el('li', '', el('b', '', withUnit(lot.quantity, p.unit)),
+      el('span', '', `${placeName(lot.place)}, ${lot.expires ? formatDay(lot.expires) : 'sans date'}`));
+    if (lot.expires) {
+      const days = daysUntil(lot.expires);
+      li.append(el('span', `when ${expiryClass(days)}`, relativeDay(days)));
+    }
+    return li;
   }));
-  if (undated > 0) $('p-lots').append(el('li', '', el('b', '', withUnit(undated, p.unit)), el('span', '', 'sans date')));
+  $('p-place').refill($('p-place').value);
   fillAmount();
 }
 
@@ -436,12 +487,18 @@ async function loadHistory() {
         li.append(el);
         return el;
       };
+      const moved = m.delta === 0 && !m.correction;
       if (m.correction) add('span', 'delta', 'Corrigé');
+      else if (moved) {
+        const [from, to] = [-1, 1].map((sign) => m.lots.filter((lot) => lot.quantity * sign > 0));
+        add('span', 'delta', `Déplacé ${withUnit(sum(to), m.unit)}`);
+        add('span', 'route', `${placeName(from[0].place)} → ${placeName(to[0].place)}`);
+      }
       else add('span', `delta ${m.delta > 0 ? 'plus' : 'minus'}`, `${m.delta > 0 ? '+' : '−'}${withUnit(Math.abs(m.delta), m.unit)}${m.wasted ? ' jeté' : ''}`);
       add('time', '', dateTime.format(m.at * 1000));
       // Annuler plutôt que faire le mouvement inverse, qui compterait comme consommation.
       if (i === 0 && !m.correction) add('button', 'link', 'Annuler').onclick = () => undo(id, m.id);
-      add('span', 'after', `reste ${withUnit(m.quantity, m.unit)}`);
+      if (!moved) add('span', 'after', `reste ${withUnit(m.quantity, m.unit)}`);
       return li;
     }));
     if (movements.length === 0) list.textContent = 'Aucun mouvement.';
@@ -461,6 +518,15 @@ function openProduct(p, mode) {
   $('p-out').hidden = mode === 'in';
   $('p-waste').hidden = mode === 'in';
   $('p-expires-field').hidden = mode === 'out';
+  const { id } = p;
+  const latest = () => products.get(id) ?? p;
+  const usual = p.placeId ?? 0;
+  const first = lotsOf(p)[0]?.place ?? usual; // là où ça périme le plus tôt
+  fillPlaces($('p-place'),
+    place && (mode === 'in' || stockAt(p, place)) ? place : mode === 'in' || (!mode && stockAt(p, usual)) ? usual : first,
+    () => (mode === 'out' ? stockedPlaces(latest()) : withStock(latest(), allPlaces())));
+  $('p-place-field').hidden = mode === 'out' && placesOf(p).length === 1;
+  $('p-place-label').textContent = { in: 'Ranger dans', out: 'Prendre dans' }[mode] ?? 'Emplacement';
   fillProduct();
   loadHistory();
   const closed = show($('product'));
@@ -475,7 +541,7 @@ async function submitMove(sign, wasted = false) {
     $('p-error').textContent = 'Indiquez une quantité supérieure à zéro.';
     return;
   }
-  const options = {};
+  const options = { place: Number($('p-place').value) };
   if (wasted) options.wasted = true;
   if (sign > 0) {
     if ($('p-expires').validity.badInput) {
@@ -520,6 +586,106 @@ $('p-edit').onclick = async () => {
   loadHistory();
 };
 
+/* ---------- Déplacer ---------- */
+
+$('p-move').onclick = () => {
+  const { id } = current;
+  $('m-title').textContent = `Déplacer ${current.name}`;
+  $('m-error').textContent = '';
+  const chosen = Number($('p-place').value);
+  fillPlaces($('m-from'), stockAt(current, chosen) ? chosen : lotsOf(current)[0].place, () => stockedPlaces(products.get(id)));
+  fillDestinations('');
+  show($('mover'));
+};
+
+// On part de tout ce qui s'y trouve ; la destination est toujours un autre endroit.
+function fillDestinations(value) {
+  const { id } = current;
+  const from = Number($('m-from').value);
+  $('m-amount').value = decimal(stockAt(products.get(id), from));
+  fillPlaces($('m-to'), value, () => [['', 'Choisir…'], ...withStock(products.get(id), sortedPlaces().filter(([to]) => to !== from))]);
+}
+$('m-from').onchange = () => fillDestinations($('m-to').value);
+$('m-amount').onfocus = (e) => e.target.select();
+
+$('m-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const quantity = parseNumber($('m-amount').value);
+  const from = Number($('m-from').value);
+  const to = Number($('m-to').value);
+  const error = !to ? 'Choisissez où le ranger.' : !(quantity > 0) ? 'Indiquez une quantité supérieure à zéro.' : '';
+  $('m-error').textContent = error;
+  if (error) return;
+  $('m-save').disabled = true;
+  try {
+    const { movement, ...p } = await enqueue(() => api('POST', `/api/products/${current.id}/transfers`, { from, to, quantity }));
+    current = remember(p);
+    $('mover').close();
+    fillProduct();
+    loadHistory();
+    toast(`${withUnit(quantity, p.unit)} : ${placeName(from)} → ${placeName(to)}`, false, () => undo(p.id, movement));
+  } catch (err) {
+    $('m-error').textContent = err.message;
+  } finally {
+    $('m-save').disabled = false;
+  }
+};
+
+/* ---------- Réglage des emplacements ---------- */
+
+function openPlaces() {
+  $('pl-error').textContent = '';
+  $('pl-form').reset();
+  fillPlaceList();
+  return show($('places-dialog'));
+}
+for (const btn of document.querySelectorAll('[data-places]')) btn.onclick = openPlaces;
+
+function fillPlaceList() {
+  $('pl-list').replaceChildren(...sortedPlaces().map(([id, name]) => {
+    const input = el('input');
+    input.value = name;
+    input.maxLength = 60;
+    input.autocomplete = 'off';
+    input.ariaLabel = `Nom de l’emplacement ${name}`;
+    input.onchange = () => savePlaces(() => api('PATCH', `/api/places/${id}`, { name: input.value }));
+    const remove = $('remove').content.firstElementChild.cloneNode(true);
+    remove.ariaLabel = `Supprimer ${name}`;
+    remove.onclick = () => {
+      const n = [...products.values()].filter((p) => stockAt(p, id)).length;
+      const kept = n ? ` ${plural(n, 'produit')} y ${n > 1 ? 'sont rangés et resteront' : 'est rangé et restera'} en stock, sans emplacement.` : '';
+      if (confirm(`Supprimer l’emplacement « ${name} » ?${kept}`)) savePlaces(() => api('DELETE', `/api/places/${id}`));
+    };
+    return el('li', '', input, remove);
+  }));
+}
+
+// Applique un changement, puis le reporte partout où les emplacements figurent.
+async function savePlaces(request) {
+  $('pl-error').textContent = '';
+  let ok = true;
+  try {
+    await enqueue(request);
+  } catch (err) {
+    ok = false;
+    $('pl-error').textContent = err.message;
+  }
+  await load();
+  fillPlaceList();
+  for (const select of document.querySelectorAll('dialog[open] select.place')) select.refill?.(select.value);
+  if ($('product').open) {
+    current = products.get(current.id) ?? current;
+    fillProduct();
+  }
+  return ok;
+}
+
+$('pl-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('pl-name').value;
+  if (name.trim() && await savePlaces(() => api('POST', '/api/places', { name }))) $('pl-form').reset();
+};
+
 /* ---------- Création / modification ---------- */
 
 let editing; // produit modifié, ou null pour une création
@@ -536,17 +702,18 @@ function openEditor(p) {
   editing = p.id ? p : null;
   $('e-title').textContent = editing ? 'Modifier la fiche' : 'Nouveau produit';
   $('e-name').value = p.name ?? '';
-  setQuantityField(p.quantity);
   $('e-unit').value = p.unit ?? '';
   $('e-barcode').value = p.barcode ?? '';
   $('e-form').elements.kind.value = p.kind || 'nourriture';
   $('e-category').value = p.category ?? '';
   fillCategories();
   $('e-min').value = p.minQuantity ? decimal(p.minQuantity) : '';
-  $('e-location').value = p.location ?? '';
-  $('e-places').replaceChildren(...knownPlaces().map((name) => new Option(name, name)));
   $('e-lots').replaceChildren();
-  for (const lot of lotsOf(p)) addLot(lot);
+  const lots = lotsOf(p);
+  // Toujours une ligne, même pour un produit épuisé : elle porte son emplacement.
+  for (const lot of lots.length ? lots : [{ quantity: p.quantity, place: p.placeId ?? place, expires: '' }]) addLot(lot);
+  initialLots = lotsKey();
+  showTotal();
   const { net, netUnit, kcal, score, nova, green } = nutrition(p);
   $('e-net').value = net ? decimal(net) : '';
   $('e-net-unit').value = netUnit || (p.kind === 'boisson' ? 'cl' : 'g');
@@ -561,41 +728,47 @@ function openEditor(p) {
   return show($('editor'));
 }
 
-/* Dates de péremption : une ligne par date */
+/* Stock : une ligne par emplacement et par date */
 
-function addLot({ expires, quantity }) {
+let initialLots; // lignes à l'ouverture, pour n'envoyer qu'un stock corrigé
+
+function addLot({ place: where, expires, quantity }) {
   const row = $('lot').content.firstElementChild.cloneNode(true);
   row.querySelector('.lot-quantity').value = decimal(quantity);
+  row.querySelector('.lot-quantity').oninput = showTotal;
+  fillPlaces(row.querySelector('.place'), where);
   row.querySelector('.lot-date').value = expires;
-  row.querySelector('button').onclick = () => row.remove();
+  row.querySelector('button').onclick = () => { row.remove(); showTotal(); };
   $('e-lots').append(row);
   return row;
 }
 
 const lotRows = () => [...$('e-lots').children].map((row) => ({
   row,
+  place: Number(row.querySelector('.place').value),
   expires: row.querySelector('.lot-date').value,
-  quantity: parseNumber(row.querySelector('.lot-quantity').value),
+  quantity: row.querySelector('.lot-quantity').value.trim() ? parseNumber(row.querySelector('.lot-quantity').value) : 0,
 }));
+const lotsKey = () => JSON.stringify(lotRows().map(({ place: where, expires, quantity }) => [where, expires, quantity]));
+
+function showTotal() {
+  const rows = lotRows();
+  const total = sum(rows);
+  $('e-total').hidden = rows.length < 2 || Number.isNaN(total);
+  $('e-total').textContent = `Total : ${withUnit(total, $('e-unit').value)}`;
+  // La dernière ligne reste : elle porte l'emplacement d'un produit épuisé.
+  for (const { row } of rows) row.querySelector('button').hidden = rows.length < 2;
+}
 
 $('e-lot-add').onclick = () => {
-  const dated = lotRows().reduce((sum, lot) => sum + (lot.quantity || 0), 0);
-  const left = round3((parseNumber($('e-quantity').value) || 0) - dated);
-  addLot({ expires: '', quantity: Math.max(left, 0) }).querySelector('.lot-date').focus();
-};
-
-// Une seule date qui couvrait tout le stock continue de le couvrir.
-let previousQuantity = '';
-function setQuantityField(quantity) { $('e-quantity').value = previousQuantity = decimal(quantity); }
-$('e-quantity').oninput = () => {
-  const [only, ...others] = $('e-lots').querySelectorAll('.lot-quantity');
-  if (only && !others.length && only.value === previousQuantity) only.value = $('e-quantity').value;
-  previousQuantity = $('e-quantity').value;
+  const last = lotRows().at(-1);
+  addLot({ place: last?.place ?? 0, expires: '', quantity: 1 }).querySelector('.lot-quantity').select();
+  showTotal();
 };
 
 // Le contenu d'une unité n'a de sens que pour un article compté à l'unité.
 function showNet() { $('e-net-pair').hidden = $('e-unit').value !== ''; }
-$('e-unit').onchange = showNet;
+$('e-unit').onchange = () => { showNet(); showTotal(); };
 
 function knownCategories(kind) {
   const names = new Set(CATEGORIES[kind]);
@@ -608,10 +781,8 @@ function fillCategories() {
 }
 for (const radio of $('e-form').elements.kind) radio.onchange = fillCategories;
 
-const knownPlaces = () => [...new Set([...PLACES, ...[...products.values()].map((p) => p.location).filter(Boolean)])].sort(byName.compare);
-
 // « epicerie » devient « Épicerie » si elle existe déjà : une seule ligne dans
-// les statistiques, un seul bouton par emplacement.
+// les statistiques.
 function matchKnown(names, text) {
   const wanted = fold(text.trim());
   return names.find((name) => fold(name) === wanted) ?? text;
@@ -654,9 +825,7 @@ $('e-scan').onclick = async () => {
 $('e-form').onsubmit = async (e) => {
   e.preventDefault();
   const fail = (field, message) => { $('e-error').textContent = message; $(field).focus(); };
-  const quantity = parseNumber($('e-quantity').value);
   if (!$('e-name').value.trim()) return fail('e-name', 'Donnez un nom au produit.');
-  if (Number.isNaN(quantity)) return fail('e-quantity', 'Indiquez une quantité, par exemple 2 ou 1,5.');
   let net = $('e-net').value.trim() ? parseNumber($('e-net').value) : 0;
   if ($('e-net-pair').hidden) net ||= 0; // champ masqué : ne pas bloquer dessus
   const kcal = $('e-kcal').value.trim() ? parseNumber($('e-kcal').value) : null;
@@ -665,7 +834,8 @@ $('e-form').onsubmit = async (e) => {
   const rows = lotRows();
   for (const { row, expires, quantity: n } of rows) {
     const [field, message] = row.querySelector('.lot-date').validity.badInput ? ['.lot-date', 'La date de péremption est incomplète.']
-      : expires && !(n > 0) ? ['.lot-quantity', 'Indiquez combien d’articles périment à cette date.'] : [];
+      : Number.isNaN(n) ? ['.lot-quantity', 'Indiquez une quantité, par exemple 2 ou 1,5.']
+        : expires && !n ? ['.lot-quantity', 'Indiquez combien d’articles périment à cette date.'] : [];
     if (!field) continue;
     $('e-error').textContent = message;
     row.querySelector(field).focus();
@@ -678,22 +848,19 @@ $('e-form').onsubmit = async (e) => {
     name: $('e-name').value,
     kind: e.target.elements.kind.value,
     category: matchKnown(knownCategories(e.target.elements.kind.value), $('e-category').value),
-    location: matchKnown(knownPlaces(), $('e-location').value),
     minQuantity,
     unit: $('e-unit').value,
     barcode: $('e-barcode').value,
   };
-  // Quantité envoyée seulement si elle a été corrigée, pour ne pas écraser un
-  // mouvement fait entre-temps depuis un autre téléphone.
-  if (!editing || quantity !== editing.quantity) body.quantity = quantity;
-  // De même pour les dates. Une ligne sans date redevient du stock non daté.
-  const lots = rows.filter((lot) => lot.expires).map(({ expires, quantity: n }) => ({ expires, quantity: n }))
-    .sort((a, b) => (a.expires < b.expires ? -1 : 1));
-  if (JSON.stringify(lots) !== JSON.stringify(lotsOf(editing ?? {}))) {
-    if (round3(lots.reduce((sum, lot) => sum + lot.quantity, 0)) > quantity) {
-      return fail('e-quantity', 'Les dates portent sur plus que la quantité en stock.');
-    }
+  // Stock envoyé seulement s'il a été corrigé, pour ne pas écraser un mouvement
+  // fait entre-temps depuis un autre téléphone.
+  if (!editing || lotsKey() !== initialLots) {
+    const lots = rows.filter((lot) => lot.quantity).map(({ row, ...lot }) => lot);
     body.lots = lots;
+    body.quantity = sum(lots);
+    // Les prochaines entrées iront au même endroit, tant qu'il reste listé.
+    const used = (lots.length ? lots : rows).map((lot) => lot.place);
+    body.placeId = used.includes(editing?.placeId) ? editing.placeId : used[0] ?? editing?.placeId ?? 0;
   }
   // De même pour la nutrition, que le serveur complète en arrière-plan.
   const facts = {
@@ -710,6 +877,7 @@ $('e-form').onsubmit = async (e) => {
     editing = remember(await (editing
       ? api('PATCH', `/api/products/${editing.id}`, body)
       : api('POST', '/api/products', body)));
+    initialLots = lotsKey();
     if (photo) editing = remember(await api('PUT', `/api/products/${editing.id}/photo`, photo));
     else if (photo === null) editing = remember(await api('DELETE', `/api/products/${editing.id}/photo`));
     $('editor').close();
@@ -815,8 +983,8 @@ async function onCode(code) {
   if (!$('scanner').open) return;
   if (found.product) {
     const p = remember(found.product);
-    // ±1 n'a pas de sens pour des grammes ou des litres : on demande combien.
-    if (burst && !p.unit) await move(p, scanMode === 'in' ? 1 : -1).then(announce).catch((err) => toast(`${p.name} : ${err.message.toLowerCase()}`, true));
+    const delta = scanMode === 'in' ? 1 : -1;
+    if (burst && !mustAsk(p, delta)) await move(p, delta).then(announce).catch((err) => toast(`${p.name} : ${err.message.toLowerCase()}`, true));
     else await openProduct(p, scanMode);
   } else if (scanMode === 'in') {
     await addUnknown(found);

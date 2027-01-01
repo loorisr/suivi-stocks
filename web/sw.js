@@ -27,7 +27,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  if (url.pathname === '/api/products') e.respondWith(listProducts(e));
+  if (['/api/products', '/api/places'].includes(url.pathname)) e.respondWith(networkFirst(e, url.pathname));
   else if (/^\/api\/products\/\d+\/photo$/.test(url.pathname)) e.respondWith(cacheFirst(e.request, DATA));
   else if (!url.pathname.startsWith('/api/') && url.pathname !== '/healthz') e.respondWith(cacheFirst(e.request, SHELL));
 });
@@ -42,17 +42,17 @@ async function cacheFirst(request, name) {
 }
 
 // Réseau d'abord ; hors ligne, la dernière liste connue, signalée par X-Offline.
-async function listProducts(e) {
+async function networkFirst(e, path) {
   const cache = await caches.open(DATA);
   try {
     const res = await fetch(e.request, { signal: AbortSignal.timeout(5000) });
     if (res.ok) {
       const [copy, list] = [res.clone(), res.clone()];
-      e.waitUntil(cache.put('/api/products', copy).then(() => prunePhotos(cache, list)));
+      e.waitUntil(cache.put(path, copy).then(() => path === '/api/products' && prunePhotos(cache, list)));
     }
     return res;
   } catch (err) {
-    const saved = await cache.match('/api/products');
+    const saved = await cache.match(path);
     if (!saved) throw err;
     const headers = new Headers(saved.headers);
     headers.set('X-Offline', '1');

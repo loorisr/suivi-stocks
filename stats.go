@@ -208,7 +208,7 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, now time.Time) (*
 	wasted := map[int64]amounts{}
 
 	rows, err = s.db.QueryContext(ctx,
-		"SELECT product_id, delta, unit, wasted, created_at FROM movements WHERE NOT correction AND created_at >= ?", starts[0].Unix())
+		"SELECT product_id, delta, unit, wasted, created_at FROM movements WHERE NOT correction AND delta <> 0 AND created_at >= ?", starts[0].Unix())
 	if err != nil {
 		return nil, err
 	}

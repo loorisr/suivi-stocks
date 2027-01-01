@@ -16,12 +16,13 @@ import (
 )
 
 var (
-	errNotFound     = errors.New("produit introuvable")
-	errInsufficient = errors.New("stock insuffisant")
-	errBarcodeTaken = errors.New("ce code-barres est déjà utilisé par un autre produit")
-	errNotLast      = errors.New("seul le dernier mouvement peut être annulé")
+	errNotFound         = errors.New("produit introuvable")
+	errInsufficient     = errors.New("stock insuffisant")
+	errInsufficientHere = errors.New("stock insuffisant à cet emplacement")
+	errBarcodeTaken     = errors.New("ce code-barres est déjà utilisé par un autre produit")
+	errNotLast          = errors.New("seul le dernier mouvement peut être annulé")
 
-	errTooManyDated = badRequest("les dates de péremption portent sur plus que la quantité en stock")
+	errTooManyDated = badRequest("le détail par emplacement et par date dépasse la quantité en stock")
 )
 
 const schema = `
@@ -82,6 +83,40 @@ CREATE TABLE off_products ( -- voir SaveOff
 	fetched_at INTEGER NOT NULL,
 	details    TEXT NOT NULL -- objet JSON ; vide si Open Food Facts ne connaît pas ce code
 );
+`, `
+CREATE TABLE places (
+	id   INTEGER PRIMARY KEY AUTOINCREMENT, -- jamais réutilisé : l'historique peut citer un emplacement supprimé
+	name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+INSERT OR IGNORE INTO places (name) SELECT DISTINCT location FROM products WHERE location <> '' AND NOT deleted;
+INSERT OR IGNORE INTO places (name) VALUES ('Cave'), ('Congélateur'), ('Frigo'), ('Placard');
+ALTER TABLE products ADD COLUMN place_id INTEGER NOT NULL DEFAULT 0; -- où va ce qui entre ; 0 : sans emplacement
+UPDATE products SET place_id = COALESCE((SELECT id FROM places WHERE name = products.location), 0);
+
+-- Les lots portent aussi l'emplacement, et couvrent désormais tout le stock.
+ALTER TABLE lots RENAME TO old_lots;
+CREATE TABLE lots (
+	product_id INTEGER NOT NULL REFERENCES products(id),
+	place_id   INTEGER NOT NULL, -- 0 : sans emplacement
+	expires_on TEXT NOT NULL,    -- AAAA-MM-JJ, vide si sans date
+	quantity   REAL NOT NULL CHECK (quantity > 0),
+	PRIMARY KEY (product_id, place_id, expires_on)
+) WITHOUT ROWID;
+INSERT INTO lots SELECT l.product_id, p.place_id, l.expires_on, l.quantity FROM old_lots l JOIN products p ON p.id = l.product_id;
+INSERT INTO lots SELECT id, place_id, '', undated FROM (
+	SELECT id, place_id, round(quantity - COALESCE((SELECT SUM(quantity) FROM old_lots WHERE product_id = p.id), 0), 3) AS undated
+	FROM products p WHERE NOT deleted
+) WHERE undated > 0;
+DROP TABLE old_lots;
+UPDATE movements SET lots = (
+	SELECT json_group_array(json_object('place', (SELECT place_id FROM products WHERE id = movements.product_id), 'expires', expires, 'quantity', quantity))
+	FROM (
+		SELECT value ->> 'expires' AS expires, value ->> 'quantity' AS quantity FROM json_each(movements.lots)
+		UNION ALL
+		SELECT '', round(movements.delta - COALESCE((SELECT SUM(value ->> 'quantity') FROM json_each(movements.lots)), 0), 3)
+	) WHERE quantity <> 0
+) WHERE NOT correction;
+ALTER TABLE products DROP COLUMN location;
 `}
 
 type Product struct {
@@ -90,11 +125,11 @@ type Product struct {
 	Name      string  `json:"name"`
 	Kind      string  `json:"kind"`     // nourriture ou boisson
 	Category  string  `json:"category"` // texte libre, vide si non précisée
-	Location  string  `json:"location"` // où il est rangé : texte libre aussi
+	Place     int64   `json:"placeId"`  // où va ce qui entre, sauf indication contraire ; 0 si inconnu
 	Unit      string  `json:"unit"`
 	Quantity  float64 `json:"quantity"`
 	Min       float64 `json:"minQuantity"` // à racheter en dessous ; 0 s'il n'est pas suivi
-	Lots      Lots    `json:"lots"`        // dates de péremption connues
+	Lots      Lots    `json:"lots"`        // tout le stock, par emplacement et date
 	Photo     string  `json:"photo"`       // URL de la photo, vide s'il n'y en a pas
 	UpdatedAt int64   `json:"updatedAt"`
 
@@ -111,6 +146,7 @@ type Movement struct {
 	Unit       string  `json:"unit"`
 	Correction bool    `json:"correction"`
 	Wasted     bool    `json:"wasted"` // jeté, et non consommé
+	Lots       Lots    `json:"lots"`   // ce qui a changé ; un déplacement (delta nul) en ajoute et en retire autant
 	At         int64   `json:"at"`
 }
 
@@ -119,6 +155,7 @@ type Move struct {
 	Delta   float64 `json:"delta"`
 	Expires string  `json:"expires"` // date de péremption de ce qui entre, facultative
 	Wasted  bool    `json:"wasted"`  // sortie jetée, et non consommée
+	Place   *int64  `json:"place"`   // où entrer ou prendre ; nil : l'emplacement du produit, ou n'importe où pour une sortie
 }
 
 // ProductPatch ne modifie que les champs non nil.
@@ -127,7 +164,7 @@ type ProductPatch struct {
 	Name     *string  `json:"name"`
 	Kind     *string  `json:"kind"`
 	Category *string  `json:"category"`
-	Location *string  `json:"location"`
+	Place    *int64   `json:"placeId"`
 	Unit     *string  `json:"unit"`
 	Quantity *float64 `json:"quantity"`
 	Min      *float64 `json:"minQuantity"`
@@ -188,8 +225,8 @@ type querier interface {
 
 const selectProduct = `
 SELECT p.id, COALESCE(p.barcode, ''), p.name, p.kind, p.category, p.unit, p.quantity, p.updated_at, COALESCE(ph.hash, ''),
-	p.net, p.net_unit, p.kcal, p.nutriscore, p.nova, p.greenscore, p.location, p.min_quantity,
-	(SELECT json_group_array(json_object('expires', expires_on, 'quantity', quantity) ORDER BY expires_on) FROM lots WHERE product_id = p.id)
+	p.net, p.net_unit, p.kcal, p.nutriscore, p.nova, p.greenscore, p.place_id, p.min_quantity,
+	(SELECT json_group_array(json_object('place', place_id, 'expires', expires_on, 'quantity', quantity) ORDER BY expires_on = '', expires_on, place_id) FROM lots WHERE product_id = p.id)
 FROM products p LEFT JOIN photos ph ON ph.product_id = p.id `
 
 func scanProduct(row interface{ Scan(...any) error }) (Product, error) {
@@ -198,7 +235,7 @@ func scanProduct(row interface{ Scan(...any) error }) (Product, error) {
 	var lots []byte
 	err := row.Scan(&p.ID, &p.Barcode, &p.Name, &p.Kind, &p.Category, &p.Unit, &p.Quantity, &p.UpdatedAt, &hash,
 		&p.Nutrition.Net, &p.Nutrition.NetUnit, &p.Nutrition.Kcal, &p.Nutrition.Score, &p.Nutrition.Nova, &p.Nutrition.Green,
-		&p.Location, &p.Min, &lots)
+		&p.Place, &p.Min, &lots)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, errNotFound
 	}
@@ -242,7 +279,7 @@ func (s *Store) Movements(ctx context.Context, id int64, limit int) ([]Movement,
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, delta, quantity, unit, correction, wasted, created_at FROM movements WHERE product_id = ? ORDER BY id DESC LIMIT ?", id, limit)
+		"SELECT id, delta, quantity, unit, correction, wasted, lots, created_at FROM movements WHERE product_id = ? ORDER BY id DESC LIMIT ?", id, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +287,11 @@ func (s *Store) Movements(ctx context.Context, id int64, limit int) ([]Movement,
 	list := []Movement{}
 	for rows.Next() {
 		var m Movement
-		if err := rows.Scan(&m.ID, &m.Delta, &m.Quantity, &m.Unit, &m.Correction, &m.Wasted, &m.At); err != nil {
+		var lots []byte
+		if err := rows.Scan(&m.ID, &m.Delta, &m.Quantity, &m.Unit, &m.Correction, &m.Wasted, &lots, &m.At); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(lots, &m.Lots); err != nil {
 			return nil, err
 		}
 		list = append(list, m)
@@ -263,16 +304,19 @@ func (s *Store) Create(ctx context.Context, p Product) (Product, error) {
 		return Product{}, errTooManyDated
 	}
 	return s.inTx(ctx, func(tx *sql.Tx) (int64, error) {
+		if err := checkPlaces(ctx, tx, append(p.Lots.places(), p.Place)...); err != nil {
+			return 0, err
+		}
 		checked := 0
 		if p.Nutrition != (Nutrition{}) {
 			checked = nutritionLevel
 		}
 		now := time.Now().Unix()
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO products (barcode, name, kind, category, location, unit, quantity, min_quantity, created_at, updated_at,
+			`INSERT INTO products (barcode, name, kind, category, place_id, unit, quantity, min_quantity, created_at, updated_at,
 				net, net_unit, kcal, nutriscore, nova, greenscore, nutrition_checked)
 			 VALUES (NULLIF(?, ''), ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.Barcode, p.Name, p.Kind, p.Category, p.Location, p.Unit, p.Min, now, now,
+			p.Barcode, p.Name, p.Kind, p.Category, p.Place, p.Unit, p.Min, now, now,
 			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, p.Nutrition.Nova, p.Nutrition.Green, checked)
 		if err != nil {
 			return 0, barcodeErr(err)
@@ -281,7 +325,7 @@ func (s *Store) Create(ctx context.Context, p Product) (Product, error) {
 		if err != nil {
 			return 0, err
 		}
-		_, err = setStock(ctx, tx, Product{ID: id, Unit: p.Unit}, p.Quantity, p.Lots, Movement{})
+		_, err = setStock(ctx, tx, Product{ID: id, Unit: p.Unit}, p.Quantity, p.Lots.fit(p.Quantity, p.Place), Movement{})
 		return id, err
 	})
 }
@@ -294,14 +338,19 @@ func (s *Store) Update(ctx context.Context, id int64, patch ProductPatch) (Produ
 		}
 		p := before
 		patch.apply(&p)
+		if patch.Place != nil || patch.Lots != nil {
+			if err := checkPlaces(ctx, tx, append(p.Lots.places(), p.Place)...); err != nil {
+				return 0, err
+			}
+		}
 		_, err = tx.ExecContext(ctx,
 			`UPDATE products SET barcode = NULLIF(?1, ''), name = ?2, kind = ?3, category = ?4, unit = ?5, updated_at = ?6,
-				net = ?7, net_unit = ?8, kcal = ?9, nutriscore = ?10, nova = ?11, greenscore = ?12, location = ?13, min_quantity = ?14,
+				net = ?7, net_unit = ?8, kcal = ?9, nutriscore = ?10, nova = ?11, greenscore = ?12, place_id = ?13, min_quantity = ?14,
 				nutrition_checked = CASE WHEN barcode IS NULLIF(?1, '') THEN nutrition_checked ELSE 0 END
 			 WHERE id = ?15`,
 			p.Barcode, p.Name, p.Kind, p.Category, p.Unit, time.Now().Unix(),
 			p.Nutrition.Net, p.Nutrition.NetUnit, p.Nutrition.Kcal, p.Nutrition.Score, p.Nutrition.Nova, p.Nutrition.Green,
-			p.Location, p.Min, id)
+			p.Place, p.Min, id)
 		if err != nil {
 			return 0, barcodeErr(err)
 		}
@@ -314,7 +363,7 @@ func (s *Store) Update(ctx context.Context, id int64, patch ProductPatch) (Produ
 			p.Lots = p.Lots.scale(p.Quantity / before.Quantity)
 		}
 		before.Unit = p.Unit
-		_, err = setStock(ctx, tx, before, p.Quantity, p.Lots.fit(p.Quantity), Movement{Correction: true})
+		_, err = setStock(ctx, tx, before, p.Quantity, p.Lots.fit(p.Quantity, p.Place), Movement{Correction: true})
 		return id, err
 	})
 }
@@ -337,9 +386,22 @@ func (s *Store) Move(ctx context.Context, id int64, m Move) (Product, int64, err
 		}
 		lots := p.Lots
 		if m.Delta < 0 {
-			lots = lots.take(-m.Delta)
-		} else if m.Expires != "" {
-			lots = lots.add(m.Expires, m.Delta)
+			if m.Place != nil && lots.at(*m.Place).total() < -m.Delta {
+				return 0, errInsufficientHere
+			}
+			lots = lots.take(-m.Delta, m.Place)
+		} else {
+			place := p.Place
+			if m.Place != nil {
+				place = *m.Place
+			}
+			if err := checkPlaces(ctx, tx, place); err != nil {
+				return 0, err
+			}
+			if err := adoptPlace(ctx, tx, p, place); err != nil {
+				return 0, err
+			}
+			lots = lots.add(place, m.Expires, m.Delta)
 		}
 		movement, err = setStock(ctx, tx, p, after, lots, Movement{Wasted: m.Wasted})
 		return id, err
@@ -378,12 +440,19 @@ func (s *Store) Undo(ctx context.Context, id, movement int64) (Product, error) {
 			quantity, time.Now().Unix(), id); err != nil {
 			return 0, err
 		}
-		// Les dates ont pu être corrigées depuis dans la fiche : add et fit
-		// évitent alors un lot négatif ou plus grand que le stock.
+		// Les lots ont pu être corrigés depuis dans la fiche : add et fit évitent
+		// alors un lot négatif, ou un total différent du stock.
 		for _, c := range changes {
-			p.Lots = p.Lots.add(c.Expires, -c.Quantity)
+			ok, err := placeExists(ctx, tx, c.Place)
+			if err != nil {
+				return 0, err
+			}
+			if !ok {
+				c.Place = 0 // supprimé depuis, voir DeletePlace
+			}
+			p.Lots = p.Lots.add(c.Place, c.Expires, -c.Quantity)
 		}
-		return id, saveLots(ctx, tx, id, p.Lots.fit(quantity))
+		return id, saveLots(ctx, tx, id, p.Lots.fit(quantity, p.Place))
 	})
 }
 
@@ -458,7 +527,7 @@ func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) (int64, error)) (Prod
 
 // setStock enregistre la quantité et les lots d'un produit, et le mouvement qui
 // y mène, dont kind donne la nature. Il renvoie l'identifiant du mouvement, ou 0
-// si la quantité n'a pas changé.
+// s'il n'y a rien à retenir : stock inchangé, ou lots corrigés à quantité égale.
 func setStock(ctx context.Context, tx *sql.Tx, before Product, quantity float64, lots Lots, kind Movement) (int64, error) {
 	changes := lots.diff(before.Lots)
 	if len(changes) > 0 {
@@ -467,7 +536,7 @@ func setStock(ctx context.Context, tx *sql.Tx, before Product, quantity float64,
 		}
 	}
 	delta := round3(quantity - before.Quantity)
-	if delta == 0 {
+	if delta == 0 && (kind.Correction || len(changes) == 0) {
 		return 0, nil
 	}
 	now := time.Now().Unix()
@@ -496,8 +565,8 @@ func (patch ProductPatch) apply(p *Product) {
 	if patch.Category != nil {
 		p.Category = *patch.Category
 	}
-	if patch.Location != nil {
-		p.Location = *patch.Location
+	if patch.Place != nil {
+		p.Place = *patch.Place
 	}
 	if patch.Unit != nil {
 		p.Unit = *patch.Unit

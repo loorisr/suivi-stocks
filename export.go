@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +51,15 @@ func (a *API) exportCSV(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	places, err := a.store.Places(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	names := map[int64]string{0: "Sans emplacement"}
+	for _, p := range places {
+		names[p.ID] = p.Name
+	}
 	var out strings.Builder
 	out.WriteString("\ufeff") // sans quoi Excel ne reconnaît pas l'UTF-8
 	csvw := csv.NewWriter(&out)
@@ -67,13 +77,36 @@ func (a *API) exportCSV(w http.ResponseWriter, r *http.Request) {
 		if n.Kcal != nil {
 			kcal = decimal(*n.Kcal)
 		}
-		csvw.Write([]string{cell(p.Name), p.Kind, cell(p.Category), cell(p.Location), decimal(p.Quantity), p.Unit, known(p.Min),
+		csvw.Write([]string{cell(p.Name), p.Kind, cell(p.Category), cell(whereabouts(p, names)), decimal(p.Quantity), p.Unit, known(p.Min),
 			expires, cell(p.Barcode), known(n.Net), n.NetUnit, kcal,
 			strings.ToUpper(n.Score), known(float64(n.Nova)), strings.ToUpper(strings.Replace(n.Green, "-plus", "+", 1))})
 	}
 	csvw.Flush() // vers la mémoire : pas d'erreur possible
 	attachment(w, "text/csv; charset=utf-8", "csv", out.Len())
 	io.WriteString(w, out.String())
+}
+
+// whereabouts nomme l'emplacement d'un produit, ou les détaille s'il y en a
+// plusieurs : « Cave (3), Frigo (1,5) ».
+func whereabouts(p Product, names map[int64]string) string {
+	stock := map[int64]float64{}
+	for _, lot := range p.Lots {
+		stock[lot.Place] = round3(stock[lot.Place] + lot.Quantity)
+	}
+	if len(stock) == 0 {
+		stock[p.Place] = 0 // épuisé : là où il était
+	}
+	var parts []string
+	for id, quantity := range stock {
+		switch {
+		case len(stock) > 1:
+			parts = append(parts, names[id]+" ("+decimal(quantity)+")")
+		case id != 0:
+			parts = append(parts, names[id])
+		}
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ", ")
 }
 
 func attachment(w http.ResponseWriter, mime, ext string, size int) {

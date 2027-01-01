@@ -62,6 +62,11 @@ func (a *API) routes(mux *http.ServeMux) {
 	handle("GET /api/products/{id}/movements", a.movements)
 	handle("POST /api/products/{id}/movements", a.move)
 	handle("DELETE /api/products/{id}/movements/{movement}", a.undo)
+	handle("POST /api/products/{id}/transfers", a.transfer)
+	handle("GET /api/places", a.places)
+	handle("POST /api/places", a.createPlace)
+	handle("PATCH /api/places/{id}", a.renamePlace)
+	handle("DELETE /api/places/{id}", a.deletePlace)
 	handle("PUT /api/products/{id}/photo", a.setPhoto)
 	handle("DELETE /api/products/{id}/photo", a.deletePhoto)
 	handle("GET /api/barcodes/{code}", a.barcode)
@@ -144,11 +149,7 @@ func (a *API) move(r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
-	p, movement, err := a.store.Move(r.Context(), id, in)
-	return struct {
-		Product
-		Movement int64 `json:"movement"` // à annuler en cas d'erreur
-	}{p, movement}, err
+	return moved(a.store.Move(r.Context(), id, in))
 }
 
 func (a *API) undo(r *http.Request) (any, error) {
@@ -273,13 +274,6 @@ func (patch *ProductPatch) normalize() error {
 		}
 		patch.Category = &category
 	}
-	if patch.Location != nil {
-		location := squeeze(*patch.Location)
-		if utf8.RuneCountInString(location) > 60 {
-			return badRequest("emplacement trop long (60 caractères maximum)")
-		}
-		patch.Location = &location
-	}
 	if patch.Unit != nil {
 		if _, ok := units[*patch.Unit]; !ok {
 			return badRequest("unité inconnue")
@@ -367,9 +361,9 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &bad):
 		status, msg = http.StatusBadRequest, err.Error()
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, errNotFound), errors.Is(err, errNoPlace):
 		status, msg = http.StatusNotFound, err.Error()
-	case errors.Is(err, errInsufficient), errors.Is(err, errBarcodeTaken), errors.Is(err, errNotLast):
+	case errors.Is(err, errInsufficient), errors.Is(err, errInsufficientHere), errors.Is(err, errPlaceTaken), errors.Is(err, errBarcodeTaken), errors.Is(err, errNotLast):
 		status, msg = http.StatusConflict, err.Error()
 	default:
 		log.Printf("%s %s : %v", r.Method, r.URL.Path, err)

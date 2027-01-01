@@ -5,6 +5,7 @@ Application pour suivre la nourriture et les boissons que l'on a chez soi, depui
 - **Entrées et sorties** en scannant le code-barres, ou à la main avec les boutons − et + de la liste. Un mouvement s'annule d'une touche.
 - **Scan en rafale** : +1 ou −1 à chaque code lu, sans ouvrir la fiche.
 - **Liste de courses** : les produits passés sous leur stock minimum, à cocher ou à partager, même sans réseau.
+- **Emplacements** (frigo, cave…) choisis dans une liste que l'on règle soi-même. Un produit peut être rangé à plusieurs endroits, et se déplace de l'un à l'autre.
 - **Dates de péremption** par lot, et filtre « À consommer vite » (7 jours).
 - **Gaspillage** : ce qui est jeté est compté à part de ce qui est consommé.
 - **Fiche produit** : nom, photo, quantité (unités, kg, g, L, cl), type, catégorie, emplacement, code-barres.
@@ -86,6 +87,14 @@ Le conteneur tourne avec l'utilisateur 65532. Si vous remplacez le volume par un
 - La date se donne à l'entrée, ou plus tard dans « Modifier la fiche ». Un même produit peut avoir plusieurs dates, et une partie sans date.
 - Une sortie prend d'abord la date la plus proche, puis ce qui n'a pas de date.
 - En rafale, les articles entrent sans date. Ceux comptés en kg, g, L ou cl ouvrent toujours la fiche, pour indiquer combien.
+
+## Emplacements
+
+- « Gérer les emplacements », au bout des filtres de l'écran Stocks, permet d'en ajouter, d'en renommer et d'en supprimer. Supprimer un emplacement ne sort rien du stock : ce qui s'y trouvait devient « sans emplacement ».
+- Dans la fiche, chaque ligne de stock a une quantité, un emplacement et, si l'on veut, une date.
+- « Déplacer… » transfère tout ou partie d'un endroit à un autre, dates comprises. C'est un mouvement qui s'annule comme les autres, mais qui ne compte ni en entrée, ni en sortie.
+- Une entrée va par défaut à l'emplacement du produit. Pour sortir un produit rangé à plusieurs endroits, l'application demande où le prendre, même en rafale, sauf si la liste est déjà filtrée sur un emplacement.
+- Avec ce filtre, la liste affiche la quantité présente à cet endroit, et − et + agissent là.
 
 ## Ce que comptent les statistiques
 

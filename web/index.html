@@ -47,7 +47,9 @@
     <button type="button" data-filter="boisson" aria-pressed="false">Boissons</button>
     <button type="button" data-filter="empty" aria-pressed="false">Épuisés</button>
   </div>
-  <div class="chips" id="places" role="group" aria-label="Filtrer par emplacement" hidden></div>
+  <div class="chips" id="places" role="group" aria-label="Filtrer par emplacement">
+    <button type="button" id="places-edit" data-places>Gérer les emplacements</button>
+  </div>
   <ul id="list"></ul>
   <div id="empty" class="empty" hidden><strong></strong><span></span></div>
 </main>
@@ -155,9 +157,14 @@
 <template id="lot">
   <div class="lot">
     <label class="field">Quantité<input class="lot-quantity" inputmode="decimal" autocomplete="off"></label>
-    <label class="field">Périme le<input class="lot-date" type="date"></label>
-    <button type="button" class="step" aria-label="Retirer cette date"><svg><use href="#i-close"/></svg></button>
+    <label class="field">Emplacement<select class="place"></select></label>
+    <label class="field">Péremption (facultatif)<input class="lot-date" type="date"></label>
+    <button type="button" class="step" aria-label="Retirer cette ligne"><svg><use href="#i-close"/></svg></button>
   </div>
+</template>
+
+<template id="remove">
+  <button type="button" class="step"><svg><use href="#i-close"/></svg></button>
 </template>
 
 <!-- Scanner -->
@@ -201,6 +208,7 @@
     <input id="p-amount" inputmode="decimal" autocomplete="off" aria-label="Quantité à entrer ou sortir">
     <button type="button" class="step" id="p-more" aria-label="Augmenter"><svg><use href="#i-plus"/></svg></button>
   </div>
+  <label class="field" id="p-place-field"><span id="p-place-label"></span><select class="place" id="p-place"></select></label>
   <label class="field" id="p-expires-field">Péremption de ce qui entre (facultatif)<input type="date" id="p-expires"></label>
   <p class="error" id="p-error" role="alert"></p>
   <div class="actions">
@@ -208,16 +216,49 @@
     <button type="button" class="btn in" id="p-in"></button>
   </div>
   <button type="button" class="btn quiet danger wide" id="p-waste"></button>
-  <section id="p-dates">
-    <h3>Dates de péremption</h3>
+  <section id="p-stock">
+    <h3>Emplacements et dates</h3>
     <ul id="p-lots"></ul>
-    <p class="hint">Une sortie prend d’abord la date la plus proche.</p>
+    <p class="hint">Une sortie prend d’abord la date la plus proche, dans l’emplacement choisi.</p>
+    <button type="button" class="btn quiet wide" id="p-move">Déplacer…</button>
   </section>
   <section>
     <h3>Derniers mouvements</h3>
     <ol id="p-history"></ol>
   </section>
   <button type="button" class="btn quiet wide" id="p-edit">Modifier la fiche</button>
+</dialog>
+
+<!-- Déplacer -->
+<dialog id="mover" class="sheet" aria-labelledby="m-title">
+  <form id="m-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="m-title"></h2>
+      <button type="button" class="round" data-close aria-label="Fermer"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <label class="field">De<select class="place" id="m-from"></select></label>
+    <label class="field">Vers<select class="place" id="m-to"></select></label>
+    <label class="field">Quantité<input id="m-amount" inputmode="decimal" autocomplete="off"></label>
+    <p class="hint">Les dates de péremption suivent, la plus proche d’abord.</p>
+    <p class="error" id="m-error" role="alert"></p>
+    <button class="btn in wide" id="m-save">Déplacer</button>
+    <button type="button" class="btn quiet wide" data-places>Gérer les emplacements</button>
+  </form>
+</dialog>
+
+<!-- Réglage des emplacements -->
+<dialog id="places-dialog" class="sheet" aria-labelledby="pl-title">
+  <div class="sheet-head">
+    <h2 id="pl-title">Emplacements</h2>
+    <button type="button" class="round" data-close aria-label="Fermer"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <p class="hint">Touchez un nom pour le modifier : il change pour tous les produits.</p>
+  <ul id="pl-list"></ul>
+  <form id="pl-form" class="with-button">
+    <input id="pl-name" maxlength="60" autocomplete="off" placeholder="Nouvel emplacement" aria-label="Nouvel emplacement">
+    <button class="btn in">Ajouter</button>
+  </form>
+  <p class="error" id="pl-error" role="alert"></p>
 </dialog>
 
 <!-- Création / modification -->
@@ -246,7 +287,7 @@
     <label class="field">Catégorie (facultatif)<input id="e-category" list="e-categories" maxlength="60" autocomplete="off" placeholder="Choisir ou écrire"></label>
     <datalist id="e-categories"></datalist>
     <div class="pair">
-      <label class="field">Quantité en stock<input id="e-quantity" inputmode="decimal" autocomplete="off" required></label>
+      <label class="field">Stock minimum<input id="e-min" inputmode="decimal" autocomplete="off" placeholder="facultatif"></label>
       <label class="field">Unité
         <select id="e-unit">
           <option value="">unités</option>
@@ -257,16 +298,15 @@
         </select>
       </label>
     </div>
-    <div class="pair">
-      <label class="field">Stock minimum<input id="e-min" inputmode="decimal" autocomplete="off" placeholder="facultatif"></label>
-      <label class="field">Emplacement<input id="e-location" list="e-places" maxlength="60" autocomplete="off" placeholder="facultatif"></label>
-    </div>
-    <datalist id="e-places"></datalist>
     <p class="hint under">En dessous du stock minimum, le produit passe dans la liste de courses.</p>
     <fieldset>
-      <legend>Dates de péremption (facultatif)</legend>
+      <legend>En stock</legend>
       <div id="e-lots"></div>
-      <button type="button" class="btn quiet" id="e-lot-add"><svg><use href="#i-plus"/></svg>Ajouter une date</button>
+      <p class="hint" id="e-total" hidden></p>
+      <div class="lot-actions">
+        <button type="button" class="btn quiet" id="e-lot-add"><svg><use href="#i-plus"/></svg>Autre emplacement ou date</button>
+        <button type="button" class="btn quiet" data-places>Gérer les emplacements</button>
+      </div>
     </fieldset>
     <fieldset>
       <legend>Nutrition et environnement (facultatif)</legend>

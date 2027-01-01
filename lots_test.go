@@ -31,10 +31,22 @@ func (a *app) undo(p Product, movement int64) Product {
 	return out
 }
 
+// wantStock décrit les lots par « quantité@emplacement:date ».
 func (a *app) wantStock(p Product, quantity float64, lots string) {
 	a.t.Helper()
-	if got := p.Lots.encode(); p.Quantity != quantity || got != strings.ReplaceAll(lots, "'", `"`) {
-		a.t.Errorf("stock %v, lots %s ; attendu %v, %s", p.Quantity, got, quantity, lots)
+	var got []string
+	for _, lot := range p.Lots {
+		text := fmt.Sprint(lot.Quantity)
+		if lot.Place != 0 {
+			text += "@" + a.placeName(lot.Place)
+		}
+		if lot.Expires != "" {
+			text += ":" + lot.Expires
+		}
+		got = append(got, text)
+	}
+	if text := strings.Join(got, " "); p.Quantity != quantity || text != lots || p.Lots.total() != quantity {
+		a.t.Errorf("stock %v, lots %q ; attendu %v, %q", p.Quantity, text, quantity, lots)
 	}
 }
 
@@ -42,26 +54,25 @@ func TestLots(t *testing.T) {
 	a := newApp(t)
 	p := a.create(obj{"name": "Lait", "quantity": 3, "lots": []obj{
 		{"expires": "2027-02-10", "quantity": 1}, {"expires": "2027-01-05", "quantity": 0.5}, {"expires": "2027-01-05", "quantity": 0.5}}})
-	a.wantStock(p, 3, `[{'expires':'2027-01-05','quantity':1},{'expires':'2027-02-10','quantity':1}]`)
+	a.wantStock(p, 3, "1:2027-01-05 1:2027-02-10 1")
 
 	p, _ = a.moved(p, obj{"delta": 2, "expires": "2027-01-20"}, 200)
-	a.wantStock(p, 5, `[{'expires':'2027-01-05','quantity':1},{'expires':'2027-01-20','quantity':2},{'expires':'2027-02-10','quantity':1}]`)
+	a.wantStock(p, 5, "1:2027-01-05 2:2027-01-20 1:2027-02-10 1")
 
 	// Une sortie commence par la date la plus proche, et s'annule entièrement.
-	before := p
 	p, movement := a.moved(p, obj{"delta": -2, "wasted": true}, 200)
-	a.wantStock(p, 3, `[{'expires':'2027-01-20','quantity':1},{'expires':'2027-02-10','quantity':1}]`)
+	a.wantStock(p, 3, "1:2027-01-20 1:2027-02-10 1")
 	var history []Movement
 	a.call("GET", fmt.Sprintf("/api/products/%d/movements", p.ID), nil, 200, &history)
 	if !history[0].Wasted || history[1].Wasted || history[0].ID != movement {
 		t.Errorf("historique inattendu : %+v", history)
 	}
 	p = a.undo(p, movement)
-	a.wantStock(p, 5, before.Lots.encode())
+	a.wantStock(p, 5, "1:2027-01-05 2:2027-01-20 1:2027-02-10 1")
 
 	// Ce qui n'a pas de date sort en dernier.
 	p, _ = a.moved(p, obj{"delta": -4}, 200)
-	a.wantStock(p, 1, `[]`)
+	a.wantStock(p, 1, "1")
 
 	a.moved(p, obj{"delta": -1, "expires": "2027-01-20"}, 400)
 	a.moved(p, obj{"delta": 1, "expires": "20/01/2027"}, 400)
@@ -78,33 +89,34 @@ func TestLotsCorrection(t *testing.T) {
 		a.call("PATCH", path, body, status, &p)
 	}
 	patch(obj{"unit": "kg", "quantity": 1.5}, 200) // les dates suivent l'unité
-	a.wantStock(p, 1.5, `[{'expires':'2027-01-05','quantity':0.5},{'expires':'2027-02-10','quantity':1}]`)
+	a.wantStock(p, 1.5, "0.5:2027-01-05 1:2027-02-10")
 	patch(obj{"quantity": 1.2}, 200) // il en reste moins : les dates proches d'abord
-	a.wantStock(p, 1.2, `[{'expires':'2027-01-05','quantity':0.2},{'expires':'2027-02-10','quantity':1}]`)
+	a.wantStock(p, 1.2, "0.2:2027-01-05 1:2027-02-10")
 	patch(obj{"lots": []obj{{"expires": "2027-03-01", "quantity": 2}}}, 400)
 	patch(obj{"name": "Farine T55"}, 200) // le reste ne touche pas aux dates
-	a.wantStock(p, 1.2, `[{'expires':'2027-01-05','quantity':0.2},{'expires':'2027-02-10','quantity':1}]`)
+	a.wantStock(p, 1.2, "0.2:2027-01-05 1:2027-02-10")
 
 	// Date corrigée entre un mouvement et son annulation : jamais plus de
 	// dates que de stock.
 	p, movement := a.moved(p, obj{"delta": 1, "expires": "2027-04-01"}, 200)
 	patch(obj{"lots": []obj{{"expires": "2027-05-01", "quantity": 2.2}}}, 200)
 	p = a.undo(p, movement)
-	a.wantStock(p, 1.2, `[{'expires':'2027-05-01','quantity':1.2}]`)
+	a.wantStock(p, 1.2, "1.2:2027-05-01")
 
 	patch(obj{"quantity": 0}, 200)
-	a.wantStock(p, 0, `[]`)
+	a.wantStock(p, 0, "")
 	a.call("DELETE", path, nil, 200, nil)
 }
 
 func TestShoppingFields(t *testing.T) {
 	a := newApp(t)
-	p := a.create(obj{"name": "Riz", "minQuantity": 2, "location": "  Placard  "})
-	if p.Min != 2 || p.Location != "Placard" {
+	place := a.place("Placard")
+	p := a.create(obj{"name": "Riz", "minQuantity": 2, "placeId": place})
+	if p.Min != 2 || p.Place != place {
 		t.Errorf("produit inattendu : %+v", p)
 	}
-	a.call("PATCH", fmt.Sprintf("/api/products/%d", p.ID), obj{"minQuantity": 0, "location": ""}, 200, &p)
-	if p.Min != 0 || p.Location != "" {
+	a.call("PATCH", fmt.Sprintf("/api/products/%d", p.ID), obj{"minQuantity": 0, "placeId": 0}, 200, &p)
+	if p.Min != 0 || p.Place != 0 {
 		t.Errorf("produit inattendu : %+v", p)
 	}
 }
@@ -142,7 +154,7 @@ func TestBackup(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Photo == "" {
 		t.Fatalf("%+v, %v", list, err)
 	}
-	a.wantStock(list[0], 2, `[{'expires':'2027-01-05','quantity':2}]`)
+	a.wantStock(list[0], 2, "2:2027-01-05")
 	if _, _, err := store.Move(context.Background(), p.ID, Move{Delta: -1}); err != nil {
 		t.Errorf("copie non modifiable : %v", err)
 	}
@@ -150,7 +162,7 @@ func TestBackup(t *testing.T) {
 
 func TestExportCSV(t *testing.T) {
 	a := newApp(t)
-	a.create(obj{"name": "=HYPERLINK(1);x", "unit": "kg", "quantity": 1.5, "barcode": "3017620422003", "location": "Placard",
+	a.create(obj{"name": "=HYPERLINK(1);x", "unit": "kg", "quantity": 1.5, "barcode": "3017620422003", "placeId": a.place("Placard"),
 		"lots":      []obj{{"expires": "2027-01-05", "quantity": 1}},
 		"nutrition": obj{"kcal": 0, "score": "a", "nova": 1, "green": "a-plus"}})
 	data := string(a.download("/api/export.csv", ".csv"))
@@ -164,7 +176,7 @@ func TestExportCSV(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("%v, %v", rows, err)
 	}
-	want := "'=HYPERLINK(1);x|nourriture||Placard|1,5|kg||2027-01-05|3017620422003|||0|A|1|A+"
+	want := "'=HYPERLINK(1);x|nourriture||Placard (0,5), Sans emplacement (1)|1,5|kg||2027-01-05|3017620422003|||0|A|1|A+"
 	if got := strings.Join(rows[1], "|"); got != want {
 		t.Errorf("ligne %s, attendu %s", got, want)
 	}
@@ -195,7 +207,7 @@ func TestMigrationFromNutrition(t *testing.T) {
 		t.Errorf("à chercher pour NOVA et le Green-Score : %v, %v", todo, err)
 	}
 	p, err := store.Undo(ctx, 1, 2) // mouvement d'avant les lots
-	if err != nil || p.Quantity != 3 || len(p.Lots) != 0 || *p.Nutrition.Kcal != 539 {
+	if err != nil || p.Quantity != 3 || p.Lots.total() != 3 || *p.Nutrition.Kcal != 539 {
 		t.Errorf("%+v, %v", p, err)
 	}
 }
